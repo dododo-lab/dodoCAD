@@ -7,7 +7,9 @@ async function loadRelease() {
     if (!response.ok) return;
     const data = await response.json();
     const repo = 'https://github.com/dododo-lab/dodoCAD/releases/';
-    if (![data.apkUrl, data.sha256Url, data.releaseUrl].every(url => url.startsWith(repo))
+    const allowedDownload = url => typeof url === 'string' && (url.startsWith('./downloads/') || url.startsWith(repo));
+    if (!allowedDownload(data.apkUrl) || !allowedDownload(data.sha256Url)
+        || typeof data.releaseUrl !== 'string' || !data.releaseUrl.startsWith(repo)
         || !/^[a-f0-9]{64}$/.test(data.sha256)) return;
     const android = data.minAndroid.replace(' (API', '+ (API');
     const abis = document.createElement('span');

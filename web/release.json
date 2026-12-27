@@ -15,8 +15,8 @@
   "domain": "https://cad.dododo.app",
   "repoUrl": "https://github.com/dododo-lab/dodoCAD",
   "releaseUrl": "https://github.com/dododo-lab/dodoCAD/releases/tag/v0.4.0-internal",
-  "apkUrl": "https://github.com/dododo-lab/dodoCAD/releases/download/v0.4.0-internal/dodoCAD-v0.4.0-internal.apk",
-  "sha256Url": "https://github.com/dododo-lab/dodoCAD/releases/download/v0.4.0-internal/dodoCAD-v0.4.0-internal.apk.sha256",
+  "apkUrl": "./downloads/dodoCAD-v0.4.0-internal.apk",
+  "sha256Url": "./downloads/dodoCAD-v0.4.0-internal.apk.sha256",
   "samplePdfUrl": "./assets/Bracket_01.pdf",
   "previewUrl": "./preview/",
   "highlights": [
