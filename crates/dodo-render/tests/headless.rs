@@ -1,9 +1,10 @@
 //! 실제 GPU로 렌더한 픽셀을 검사한다. 어댑터가 없으면 통과시키지 않고 실패로 보고한다.
 
 use dodo_core::{Camera2D, Camera3D, Document, Editor, Geometry, Vec2};
+use dodo_render::color::linear;
 use dodo_render::offscreen::{Image, Offscreen};
 use dodo_render::preview::{HEIGHT, Preview, WIDTH};
-use dodo_render::{Frame, GpuOptions, Overlay, Scene2D};
+use dodo_render::{Frame, GpuOptions, Overlay, PdfCaptureOverlay, Scene2D};
 use glam::DVec3;
 use std::path::Path;
 
@@ -234,4 +235,166 @@ fn grid_lines_match_snap_step() {
             assert_eq!(lit(x), x % step == 0.0, "간격 {step}, x={x}");
         }
     }
+}
+
+fn plan_with(t: &mut Offscreen, doc: &Document, overlay: &Overlay, size: (u32, u32), density: f64) -> Image {
+    // 원점 축과 격자가 없는 곳을 본다.
+    let camera = Camera2D { center: Vec2::new(1e4, 1e4), px_per_mm: 1.0 };
+    let scene = Scene2D { doc, camera, selection: &[], overlay, profile: None, show_grid: false, density };
+    t.render(&Frame::Plan(scene), size.0, size.1).unwrap()
+}
+
+/// 선형 공간에서 차례로 합성한 뒤 sRGB로 바꾼 기대값.
+fn composite(layers: &[(u32, f32)]) -> [u8; 4] {
+    let mut c = [0.0f32; 3];
+    for &(hex, alpha) in layers {
+        let top = linear(hex, alpha);
+        c = std::array::from_fn(|i| c[i] * (1.0 - alpha) + top[i] * alpha);
+    }
+    let [r, g, b] = c.map(|v| {
+        let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0).round() as u8
+    });
+    [r, g, b, 255]
+}
+fn close(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 2)
+}
+
+const BACK: (u32, f32) = (0x0F141B, 1.0);
+const DIM: (u32, f32) = (0x05090D, 0.42);
+const TINT: (u32, f32) = (0x50E4CF, 0.08);
+const MINT: u32 = 0x50E4CF;
+
+/// 딤·틴트·점선·표식의 색을 1x와 4x, 서로 다른 밀도에서 선형 합성 기준으로 비교한다.
+#[test]
+fn pdf_capture_matches_linear_composition() {
+    for msaa in [false, true] {
+        let mut t = target(msaa);
+        for scale in [1u32, 2, 3] {
+            let d = f64::from(scale);
+            let size = (240 * scale, 160 * scale);
+            // dp 좌표를 물리 px로 바꿔 넘긴다.
+            let (min, max) = (Vec2::new(60.0, 40.0) * d, Vec2::new(180.0, 120.0) * d);
+            let mut shot = |a: Vec2, b: Vec2, confirmed: bool| {
+                let pdf_capture = Some(PdfCaptureOverlay { min_px: a, max_px: b, confirmed });
+                let overlay = Overlay { pdf_capture, ..Default::default() };
+                plan_with(&mut t, &Document::default(), &overlay, size, d)
+            };
+            for confirmed in [false, true] {
+                let image = shot(min, max, confirmed);
+                let at = |x: f64, y: f64| image.pixel((x * d) as u32, (y * d) as u32);
+                let check = |x: f64, y: f64, layers: &[(u32, f32)], what: &str| {
+                    let (got, want) = (at(x, y), composite(layers));
+                    assert!(close(got, want), "{what} ({x}, {y}) {scale}x: {got:?} != {want:?}");
+                };
+                // 네 면과 네 모서리 어디서나 딤이 한 번만 쌓인다.
+                for (x, y) in [
+                    (120.0, 10.0),
+                    (120.0, 150.0),
+                    (20.0, 80.0),
+                    (220.0, 80.0),
+                    (5.0, 5.0),
+                    (235.0, 5.0),
+                    (5.0, 155.0),
+                    (235.0, 155.0),
+                    // 면과 면이 맞닿는 경계의 양쪽.
+                    (30.0, 39.5),
+                    (30.0, 40.5),
+                    (210.0, 119.5),
+                    (210.0, 120.5),
+                ] {
+                    check(x, y, &[BACK, DIM], "딤");
+                }
+                for (x, y) in [(120.0, 80.0), (70.0, 50.0), (170.0, 110.0)] {
+                    check(x, y, &[BACK, TINT], "틴트");
+                }
+                // 위쪽 변: 0~7 선, 7~11 공백, 11~18 선. 선의 절반은 딤, 절반은 틴트 위에 놓인다.
+                let line = (MINT, if confirmed { 1.0 } else { 0.78 });
+                check(74.5, 39.5, &[BACK, DIM, line], "선 바깥쪽");
+                check(74.5, 40.5, &[BACK, TINT, line], "선 안쪽");
+                check(69.0, 39.5, &[BACK, DIM], "공백 바깥쪽");
+                check(69.0, 40.5, &[BACK, TINT], "공백 안쪽");
+                for (x, y) in [(60.0, 40.0), (180.0, 40.0), (180.0, 120.0), (60.0, 120.0)] {
+                    let core = if confirmed { 0x092126 } else { MINT };
+                    check(x + 0.5, y + 0.5, &[(core, 1.0)], "표식 중앙");
+                    check(x - 3.0, y - 3.0, &[(MINT, 1.0)], "표식 테두리");
+                }
+                // 뒤집어 넘겨도 같은 화면이다.
+                assert_eq!(shot(max, min, confirmed).rgba, image.rgba);
+            }
+            // 첫 점은 8dp 표식 하나뿐이고 화면을 어둡게 하지 않는다.
+            let first = shot(min, min, false);
+            let marked =
+                first.rgba.chunks(4).filter(|p| close([p[0], p[1], p[2], 255], composite(&[(MINT, 1.0)]))).count();
+            assert_eq!(marked, (8 * scale * 8 * scale) as usize);
+            assert!(close(first.pixel(5, 5), composite(&[BACK])));
+        }
+    }
+}
+
+/// 화면 밖 모서리에는 표식이 없고, 오버레이가 없으면 화면이 그대로다.
+#[test]
+fn pdf_capture_offscreen_and_absent() {
+    let mut t = target(false);
+    let mut ed = Editor::default();
+    let line = Geometry::Line { a: Vec2::new(1e4 - 200.0, 1e4 - 50.0), b: Vec2::new(1e4 + 200.0, 1e4 - 50.0) };
+    ed.execute(dodo_core::Command::Draw { layer: None, geometry: vec![line] }).unwrap();
+    let mut shot =
+        |pdf_capture| plan_with(&mut t, ed.doc(), &Overlay { pdf_capture, ..Default::default() }, (240, 160), 1.0);
+    let plain = shot(None);
+    assert!(plain.rgba.chunks(4).any(|p| luma([p[0], p[1], p[2], 255]) > 150), "도면의 선");
+    let region = |a, b| Some(PdfCaptureOverlay { min_px: a, max_px: b, confirmed: true });
+    let image = shot(region(Vec2::new(-40.0, -40.0), Vec2::new(120.0, 80.0)));
+    assert!(close(image.pixel(0, 0), composite(&[BACK, TINT])), "모서리를 화면 가장자리로 당기지 않는다");
+    assert!(close(image.pixel(119, 79), composite(&[(0x092126, 1.0)])));
+    assert!(
+        close(image.pixel(200, 40), composite(&[BACK, DIM])) && close(image.pixel(40, 150), composite(&[BACK, DIM]))
+    );
+    // 도면은 딤 아래에 남는다.
+    assert!(luma(image.pixel(200, 130)) > 60 && luma(image.pixel(200, 130)) < luma(plain.pixel(200, 130)) - 20);
+    let outside = shot(region(Vec2::new(500.0, 500.0), Vec2::new(900.0, 900.0)));
+    for (x, y) in [(0, 0), (239, 159), (120, 40)] {
+        assert!(close(outside.pixel(x, y), composite(&[BACK, DIM])));
+    }
+    assert_eq!(shot(None).rgba, plain.rgba);
+}
+
+/// 일부만 화면에 걸친 문자는 넓은 화면에 그린 것과 같은 자리에 같은 픽셀로 보인다.
+#[test]
+fn partially_visible_text_is_not_dropped() {
+    let mut t = target(false);
+    let mut ed = Editor::default();
+    let text = |x: f64, y: f64, rotation: f64| Geometry::Text {
+        position: Vec2::new(x, y),
+        height: 12.0,
+        rotation,
+        content: "Ag도면\n둘째 줄".into(),
+    };
+    let geometry = vec![text(-115.0, 0.0, 0.0), text(85.0, 40.0, 0.0), text(0.0, 72.0, 0.3), text(-60.0, -85.0, 0.0)];
+    ed.execute(dodo_core::Command::Draw { layer: None, geometry }).unwrap();
+    let camera = Camera2D { center: Vec2::ZERO, px_per_mm: 1.0 };
+    let mut shot = |size| {
+        let overlay = Overlay::default();
+        let scene = Scene2D {
+            doc: ed.doc(),
+            camera,
+            selection: &[],
+            overlay: &overlay,
+            profile: None,
+            show_grid: false,
+            density: 1.0,
+        };
+        t.render(&Frame::Plan(scene), size, size - 40).unwrap()
+    };
+    let (small, large) = (shot(200), shot(600));
+    let mut ink = 0;
+    for y in 0..160 {
+        for x in 0..200 {
+            let (a, b) = (small.pixel(x, y), large.pixel(x + 200, y + 200));
+            assert!(close(a, b), "({x}, {y}): {a:?} != {b:?}");
+            ink += usize::from(luma(a) > 120);
+        }
+    }
+    assert!(ink > 200, "글자가 보인다: {ink}");
 }

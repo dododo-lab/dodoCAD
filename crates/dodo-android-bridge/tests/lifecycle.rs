@@ -253,17 +253,20 @@ fn new_requests_follow_the_envelope() {
     let ok = |v: &Value, changed: bool| {
         assert_eq!((v["version"].as_i64(), v["ok"].as_bool()), (Some(1), Some(true)), "{v}");
         assert_eq!(v["data"]["changed"], changed);
-        for state in [engine::hud_json(f.handle), engine::layers_json(f.handle)] {
-            assert_eq!(state.parse::<Value>().unwrap()["revision"], v["revision"]);
-        }
+        assert_eq!(parse(engine::hud_json(f.handle))["revision"], v["revision"]);
+        // 레이어는 바뀔 때만 다시 게시하므로 그 시점의 revision을 유지한다. 내용은 언제나 최신이다.
+        let layers = parse(engine::layers_json(f.handle));
+        assert!(layers["revision"].as_u64() <= v["revision"].as_u64());
+        assert_eq!(layers["data"], parse(engine::request(f.handle, |s| Ok(s.layers())))["data"]);
+        layers["revision"] == v["revision"]
     };
     let step = |mm: f64| parse(engine::request(f.handle, move |s| s.set_grid_step(mm).map(engine::changed)));
-    ok(&step(25.0), true);
+    assert!(!ok(&step(25.0), true), "레이어와 무관한 명령");
     ok(&step(25.0), false);
     let failed = step(f64::NAN);
     assert!(failed["ok"] == false && failed["data"].is_null() && failed["error"]["field"] == "stepMm");
-    ok(&parse(engine::request(f.handle, |s| s.add_layer("배관", "#C19AFF").map(engine::changed))), true);
-    ok(&parse(engine::request(f.handle, |s| s.delete_layer(9).map(engine::changed))), true);
+    assert!(ok(&parse(engine::request(f.handle, |s| s.add_layer("배관", "#C19AFF").map(engine::changed))), true));
+    assert!(ok(&parse(engine::request(f.handle, |s| s.delete_layer(9).map(engine::changed))), true));
     engine::command(f.handle, |s| s.set_tool("text"));
     engine::command(f.handle, |s| s.submit_dimension("absolute", "1,2"));
     let place = || parse(engine::request(f.handle, |s| s.submit_text("가", 5.0, 0.0).map(|()| engine::changed(true))));

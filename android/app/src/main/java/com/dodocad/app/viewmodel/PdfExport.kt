@@ -61,6 +61,32 @@ data class PdfExportRequest(
     }
 }
 
+/** 캡처 막대에서 이번 출력에만 바꾸는 세 값. 저장된 [AppSettings]는 건드리지 않는다. */
+data class PdfQuickOptions(
+    val orientation: PdfOrientation,
+    val showFrame: Boolean,
+    val colorMode: PdfColorMode,
+) {
+    /** 자동 → 가로 → 세로 → 자동. */
+    fun nextOrientation(): PdfQuickOptions =
+        copy(orientation = PdfOrientation.entries.run { get((orientation.ordinal + 1) % size) })
+
+    fun toggleFrame(): PdfQuickOptions = copy(showFrame = !showFrame)
+
+    fun toggleColor(): PdfQuickOptions = copy(
+        colorMode = if (colorMode == PdfColorMode.Color) PdfColorMode.Monochrome else PdfColorMode.Color,
+    )
+
+    /** 세 값만 덮어쓴 설정 사본. */
+    fun applyTo(settings: AppSettings): AppSettings =
+        settings.copy(pdfOrientation = orientation, pdfShowFrame = showFrame, pdfColorMode = colorMode)
+
+    companion object {
+        fun of(settings: AppSettings) =
+            PdfQuickOptions(settings.pdfOrientation, settings.pdfShowFrame, settings.pdfColorMode)
+    }
+}
+
 /**
  * 영역 지정을 취소했을 때 되돌릴 도구. 3D 도구를 고르면 네이티브가 보기도 3D로 되돌린다.
  *

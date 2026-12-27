@@ -115,7 +115,7 @@ impl Editor {
     pub fn add_layer(&mut self, name: &str, color_hex: &str) -> Result<LayerId> {
         let color = parse_hex(color_hex).ok_or_else(|| CadError::geometry("색상은 #RRGGBB 형식이어야 합니다"))?;
         self.execute(Command::AddLayer { name: name.into(), color })?;
-        Ok(self.doc.layers.last().expect("바로 위에서 더했다").id)
+        Ok(self.doc.layers().last().expect("바로 위에서 더했다").id)
     }
     pub fn delete_layer(&mut self, layer: LayerId) -> Result<()> {
         self.execute(Command::DeleteLayer { layer }).map(|_| ())
@@ -272,10 +272,10 @@ impl Plan<'_> {
             return Err(CadError::geometry("레이어 이름은 줄바꿈 없는 1~255자여야 합니다"));
         }
         // DXF는 레이어 이름의 대소문자를 구분하지 않는다.
-        if self.doc.layers.iter().any(|l| l.name.trim().to_lowercase() == name.to_lowercase()) {
+        if self.doc.layers().iter().any(|l| l.name.trim().to_lowercase() == name.to_lowercase()) {
             return Err(CadError::geometry(format!("같은 이름의 레이어가 있습니다: {name}")));
         }
-        let max = self.doc.layers.iter().map(|l| l.id).max().unwrap_or(0);
+        let max = self.doc.layers().iter().map(|l| l.id).max().unwrap_or(0);
         let id = if max < i64::MAX as u64 {
             max + 1
         } else {
@@ -290,14 +290,14 @@ impl Plan<'_> {
             line_type: LineType::Continuous,
             extrudable: true,
         };
-        self.changes.push(Change::AddLayer { index: self.doc.layers.len(), layer });
+        self.changes.push(Change::AddLayer { index: self.doc.layers().len(), layer });
         self.activate(id);
         Ok(())
     }
 
     fn delete_layer(&mut self, id: LayerId) -> Result<()> {
         let layer = self.layer(id)?.clone();
-        let rest = || self.doc.layers.iter().map(|l| l.id).filter(|&l| l != id);
+        let rest = || self.doc.layers().iter().map(|l| l.id).filter(|&l| l != id);
         let active = self.doc.active_layer;
         let target = rest()
             .find(|&l| Some(l) == active)
@@ -311,7 +311,7 @@ impl Plan<'_> {
         if active == Some(id) {
             self.activate(target);
         }
-        let index = self.doc.layers.iter().position(|l| l.id == id).expect("위에서 찾았다");
+        let index = self.doc.layers().iter().position(|l| l.id == id).expect("위에서 찾았다");
         self.changes.push(Change::RemoveLayer { index, layer });
         Ok(())
     }

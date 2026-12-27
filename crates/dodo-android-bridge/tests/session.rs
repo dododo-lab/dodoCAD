@@ -994,12 +994,20 @@ fn assert_region(ui: &Ui, expected: [f64; 6]) {
     assert!(actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-6), "{actual:?} != {expected:?}");
 }
 
-/// 오버레이가 렌더러에 넘기는 사각형의 두 모서리(px).
-fn frame_px(ui: &mut Ui) -> Option<(Vec2, Vec2)> {
+/// 렌더러에 넘기는 PDF 영역 오버레이. 객체 선택 상자와 함께 그리지 않는다.
+fn capture_overlay(ui: &mut Ui) -> Option<dodo_render::PdfCaptureOverlay> {
     ui.s.with_frame(|f| match f {
-        dodo_render::Frame::Plan(s) => s.overlay.selection_box.map(|b| (b.start_px, b.end_px)),
+        dodo_render::Frame::Plan(s) => {
+            assert!(s.overlay.selection_box.is_none());
+            s.overlay.pdf_capture
+        }
         _ => panic!("2D가 아님"),
     })
+}
+
+/// 오버레이의 좌상단과 우하단(px).
+fn frame_px(ui: &mut Ui) -> Option<(Vec2, Vec2)> {
+    capture_overlay(ui).map(|c| (c.min_px, c.max_px))
 }
 
 fn capture(ui: &mut Ui, a: (f64, f64), b: (f64, f64)) {
@@ -1044,10 +1052,12 @@ fn pdf_area_drag_works_in_every_direction() {
         assert!((hud["pdfDraftSize"]["heightMm"].as_f64().unwrap() - 80.0).abs() < 1e-6);
         assert!(hud["cursor"].is_null() && hud["badge"].is_null(), "스냅과 치수 배지를 쓰지 않는다");
         let (s, e) = frame_px(&mut ui).unwrap();
-        assert!(s.distance(p) < 1e-6 && e.distance(q) < 1e-6);
+        assert!(s.distance(p.min(q)) < 1e-6 && e.distance(p.max(q)) < 1e-6, "끄는 방향과 관계없이 정렬한다");
+        assert!(!capture_overlay(&mut ui).unwrap().confirmed);
         ui.send("up", 0, &[pointer(0, "finger", q)]).unwrap();
 
         assert_region(&ui, REGION);
+        assert!(capture_overlay(&mut ui).unwrap().confirmed);
         let hud = ui.s.hud();
         assert_eq!((hud["tool"].clone(), hud["pending"].clone()), (json!("pdfArea"), json!(true)));
         assert!(hud["pdfDraftSize"].is_null());
@@ -1062,7 +1072,7 @@ fn pdf_area_two_taps_survive_navigation() {
     ui.tap_raw(60.0, -40.0);
     assert_eq!((pdf_region(&ui), ui.s.hud()["pending"].clone()), (None, json!(true)));
     let (s, e) = frame_px(&mut ui).expect("첫 점 표시");
-    assert!(((s + e) * 0.5).distance(ui.px(60.0, -40.0)) < 1e-6);
+    assert!(s == e && s.distance(ui.px(60.0, -40.0)) < 1e-6 && !capture_overlay(&mut ui).unwrap().confirmed);
     // 확대·이동 뒤에도 첫 점은 도면의 같은 자리에 있다.
     ui.send_ext("scroll", pointer(0, "mouse", Vec2::new(300.0, 700.0)), 0, -2.0);
     ui.tool("fit");
@@ -1109,7 +1119,8 @@ fn confirmed_pdf_region_is_reprojected_and_one_finger_pans() {
     capture(&mut ui, (-60.0, -40.0), (60.0, 40.0));
     let matches_camera = |ui: &mut Ui| {
         let (s, e) = frame_px(ui).unwrap();
-        s.distance(ui.px(-60.0, -40.0)) < 1e-6 && e.distance(ui.px(60.0, 40.0)) < 1e-6
+        // 화면에서는 월드의 위쪽(+Y)이 작은 값이다.
+        s.distance(ui.px(-60.0, 40.0)) < 1e-6 && e.distance(ui.px(60.0, -40.0)) < 1e-6
     };
     assert!(matches_camera(&mut ui));
     let first = frame_px(&mut ui).unwrap();
@@ -1183,6 +1194,65 @@ fn degenerate_pdf_area_is_rejected_and_starts_over() {
     ui.send("move", -1, &[pointer(0, "finger", q)]).unwrap();
     assert!(ui.send("up", 0, &[pointer(0, "finger", q)]).is_err());
     assert_eq!(pdf_region(&ui), None);
+}
+
+/// 객체 선택 상자는 PDF 오버레이와 따로 전달된다.
+#[test]
+fn selection_box_and_pdf_capture_are_separate() {
+    let mut ui = Ui::new();
+    let (a, b) = (ui.px(-100.0, 70.0), ui.px(0.0, 0.0));
+    ui.send("down", 0, &[pointer(0, "finger", a)]).unwrap();
+    ui.send("move", -1, &[pointer(0, "finger", b)]).unwrap();
+    ui.s.with_frame(|f| match f {
+        dodo_render::Frame::Plan(s) => {
+            let shown = s.overlay.selection_box.expect("선택 상자");
+            assert!(shown.start_px == a && shown.end_px == b && s.overlay.pdf_capture.is_none());
+        }
+        _ => panic!("2D가 아님"),
+    });
+}
+
+#[test]
+fn hud_reports_zoom_and_total_entity_count() {
+    let mut ui = Ui::new();
+    let read = |ui: &Ui| {
+        let hud = ui.s.hud();
+        (hud["zoomPxPerMm"].as_f64().unwrap(), hud["entityCount"].as_u64().unwrap() as usize)
+    };
+    let (zoom, count) = read(&ui);
+    assert_eq!((zoom, count), (ui.s.camera().px_per_mm, ui.count()));
+    assert!(zoom.is_finite() && zoom > 0.0 && count > 0);
+    ui.send_ext("scroll", pointer(0, "mouse", Vec2::new(300.0, 700.0)), 0, 1.0);
+    assert_eq!(read(&ui).0, ui.s.camera().px_per_mm);
+    assert!(read(&ui).0 > zoom);
+    // 숨긴 객체도 세며 선택 수와는 다른 값이다.
+    ui.s.toggle_layer(2, "visible", false).unwrap();
+    assert_eq!(read(&ui).1, count);
+    ui.tap_raw(-80.0, 0.0);
+    assert_eq!((ui.s.hud()["selection"].as_array().unwrap().len(), read(&ui).1), (1, count));
+    ui.tool("delete");
+    assert_eq!(read(&ui).1, count - 1);
+    assert_eq!(read(&Ui::blank()).1, 0);
+}
+
+#[test]
+fn layers_revision_moves_only_with_layers() {
+    let mut ui = Ui::new();
+    let start = ui.s.layers_revision();
+    ui.tool("line");
+    ui.tap(10.0, 10.0).unwrap();
+    ui.send_ext("scroll", pointer(0, "mouse", Vec2::new(300.0, 700.0)), 0, 1.0);
+    ui.tool("fit");
+    ui.s.set_grid_step(5.0).unwrap();
+    assert!(ui.s.import_document(b"{").is_err());
+    assert_eq!(ui.s.layers_revision(), start);
+    ui.s.toggle_layer(2, "visible", false).unwrap();
+    ui.s.undo().unwrap();
+    ui.s.redo().unwrap();
+    assert_eq!(ui.s.layers_revision(), start + 3);
+    let document = ui.s.export_document().unwrap();
+    ui.s.import_document(&document).unwrap();
+    assert_eq!(ui.s.layers_revision(), start + 4, "문서를 바꾸면 내용이 같아도 올린다");
 }
 
 fn pdf_options(scope: &str) -> Value {

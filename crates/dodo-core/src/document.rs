@@ -137,7 +137,9 @@ impl SpatialIndex {
 pub struct Document {
     pub name: String,
     pub camera: Camera2D,
-    pub(crate) layers: Vec<Layer>,
+    layers: Vec<Layer>,
+    /// `layers`에서 파생한 ID → 위치. 저장하지 않으며 [`Self::reindex_layers`]만 고친다.
+    layer_index: HashMap<LayerId, usize>,
     pub(crate) active_layer: Option<LayerId>,
     pub(crate) height_mm: f64,
     /// 스냅과 2D·3D 격자가 함께 쓰는 간격. 시점처럼 이력에는 남기지 않는다.
@@ -155,17 +157,20 @@ impl Default for Document {
 
 impl Document {
     pub fn new(name: impl Into<String>) -> Self {
-        Self {
+        let mut doc = Self {
             name: name.into(),
             camera: Camera2D::default(),
             layers: default_layers(),
+            layer_index: HashMap::new(),
             active_layer: Some(layers::OUTLINE),
             height_mm: 18.0,
             grid_step_mm: DEFAULT_GRID_STEP_MM,
             next_id: 1,
             entities: BTreeMap::new(),
             index: SpatialIndex::default(),
-        }
+        };
+        doc.reindex_layers();
+        doc
     }
 
     /// 파일에서 읽은 구성 요소를 검증해 문서를 만든다. 인덱스는 새로 구축한다.
@@ -210,24 +215,37 @@ impl Document {
             }
         }
         let min_next = map.last_key_value().map_or(1, |(id, _)| id + 1);
-        Ok(Self {
+        let mut doc = Self {
             name,
             camera,
             layers,
+            layer_index: HashMap::new(),
             active_layer,
             height_mm,
             grid_step_mm: DEFAULT_GRID_STEP_MM,
             next_id: next_id.clamp(min_next, i64::MAX as u64),
             index: SpatialIndex::rebuild(map.values()),
             entities: map,
-        })
+        };
+        doc.reindex_layers();
+        Ok(doc)
     }
 
     pub fn layers(&self) -> &[Layer] {
         &self.layers
     }
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
-        self.layers.iter().find(|l| l.id == id)
+        self.layers.get(*self.layer_index.get(&id)?)
+    }
+
+    /// 레이어 목록의 추가·삭제·교체는 모두 여기를 거쳐 파생 인덱스를 함께 맞춘다.
+    pub(crate) fn edit_layers(&mut self, edit: impl FnOnce(&mut Vec<Layer>)) {
+        edit(&mut self.layers);
+        self.reindex_layers();
+    }
+    fn reindex_layers(&mut self) {
+        self.layer_index.clear();
+        self.layer_index.extend(self.layers.iter().enumerate().map(|(i, l)| (l.id, i)));
     }
     pub fn active_layer(&self) -> Option<LayerId> {
         self.active_layer
@@ -306,6 +324,8 @@ impl Document {
             && self.index.items.len() == self.entities.len()
             && self.entities.values().all(|e| self.index.items.get(&e.id) == Some(&SpatialIndex::item(e)))
             && self.index.tree.iter().all(|i| self.index.items.get(&i.id) == Some(i))
+            && self.layer_index.len() == self.layers.len()
+            && self.layers.iter().enumerate().all(|(i, l)| self.layer_index.get(&l.id) == Some(&i))
     }
 
     /// 카메라·그리드 간격 같은 보기 설정과 인덱스를 제외한 도면 내용 비교.

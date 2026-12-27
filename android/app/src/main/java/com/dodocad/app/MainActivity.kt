@@ -102,6 +102,7 @@ import com.dodocad.app.ui.components.LayerActions
 import com.dodocad.app.ui.components.LaunchSplashOverlay
 import com.dodocad.app.ui.components.LayerSheet
 import com.dodocad.app.ui.components.PdfCaptureBar
+import com.dodocad.app.ui.components.PdfOptionActions
 import com.dodocad.app.ui.components.PrecisionHud
 import com.dodocad.app.ui.components.SettingsDialog
 import com.dodocad.app.ui.components.TabletToolRail
@@ -565,8 +566,8 @@ private fun CanvasControls(
                 state.hud,
                 state.settings.coordinateDecimals,
                 onInput = viewModel::openKeypad,
-                // 도크를 열어 좁아진 도면에서도 오른쪽 버튼과 겹치지 않게 한다.
-                modifier = Modifier.align(Alignment.BottomStart).padding(end = if (tablet) 60.dp else 0.dp),
+                // 상태 줄이 길거나 도크를 열어 좁아진 도면에서도 오른쪽 버튼과 겹치지 않게 한다.
+                modifier = Modifier.align(Alignment.BottomStart).padding(end = 60.dp),
             )
         }
         // 태블릿 3D에서는 하단 중앙의 높이 막대에 자리를 내준다.
@@ -591,9 +592,14 @@ private fun CanvasControls(
         val colors = MaterialTheme.colorScheme
         Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
             if (capturing) {
+                val pdfOptions = remember(viewModel) {
+                    PdfOptionActions(viewModel::nextPdfOrientation, viewModel::togglePdfFrame, viewModel::togglePdfColor)
+                }
                 PdfCaptureBar(
                     state.hud,
+                    state.pdfOptions,
                     state.busy,
+                    onOption = pdfOptions,
                     onSave = onSavePdf,
                     onRetry = viewModel::retryPdfArea,
                     onCancel = viewModel::cancelPdfArea,

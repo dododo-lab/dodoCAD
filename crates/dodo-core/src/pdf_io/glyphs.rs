@@ -31,15 +31,17 @@ const SYSTEM_FONTS: &[&str] = &[
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ];
 
-fn system_font_blobs() -> &'static [Vec<u8>] {
-    static FONTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+/// 글꼴 바이트와 [`preferred_indices`]의 결과. 처음 쓸 때 한 번만 읽고 프로세스가 끝날 때까지 재사용한다.
+fn system_font_blobs() -> &'static [(Vec<u8>, Vec<u32>)] {
+    static FONTS: OnceLock<Vec<(Vec<u8>, Vec<u32>)>> = OnceLock::new();
     FONTS.get_or_init(|| {
         SYSTEM_FONTS
             .iter()
             .filter_map(|path| {
                 let bytes = std::fs::read(path).ok()?;
                 let _ = Face::parse(&bytes, 0).ok()?;
-                Some(bytes)
+                let faces = preferred_indices(&bytes);
+                Some((bytes, faces))
             })
             .collect()
     })
@@ -185,8 +187,8 @@ impl GlyphBank {
 
     fn extract(&mut self, c: char) -> Option<(Option<usize>, f64)> {
         let blobs = system_font_blobs();
-        for (font_idx, bytes) in blobs.iter().enumerate() {
-            for face_idx in preferred_indices(bytes) {
+        for (font_idx, (bytes, faces)) in blobs.iter().enumerate() {
+            for &face_idx in faces {
                 let Ok(face) = Face::parse(bytes, face_idx) else { continue };
                 let Some(gid) = face.glyph_index(c) else { continue };
                 let key = (font_idx, face_idx, gid.0);
@@ -290,5 +292,31 @@ impl OutlineBuilder for PdfOutline {
 
     fn close(&mut self) {
         self.stream.push_str("h\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 두 번째 호출은 같은 저장소를 돌려주고, 페이스 순서는 매번 새로 계산한 값과 같다.
+    #[test]
+    fn font_cache_keeps_bytes_and_face_order() {
+        let first = system_font_blobs();
+        assert!(std::ptr::eq(first, system_font_blobs()));
+        for (bytes, faces) in first {
+            assert_eq!(*faces, preferred_indices(bytes));
+            assert!(faces.len() < 2 || faces[..2] == [1, 0], "컬렉션은 한국어 페이스를 먼저 본다");
+        }
+    }
+
+    #[test]
+    fn reused_fonts_give_identical_glyphs() {
+        let prepare = || {
+            let (mut bank, mut missing) = (GlyphBank::default(), 0);
+            let width = bank.prepare("한글 도면 ⌀한", &mut missing).width_em;
+            (bank.glyphs.iter().map(|g| g.stream.clone()).collect::<Vec<_>>(), width, missing)
+        };
+        assert_eq!(prepare(), prepare());
     }
 }

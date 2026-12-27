@@ -234,7 +234,10 @@ class CadSurfaceView(context: Context, private val viewModel: CadViewModel) :
     }
 
     /** 가림 보정과 펜 전용 제한이 필요한 손가락인지. 마우스·트랙패드 커서는 제외한다. */
-    private fun MotionEvent.isFinger(index: Int) = tool(index) in listOf("finger", "unknown")
+    private fun MotionEvent.isFinger(index: Int): Boolean {
+        val tool = tool(index)
+        return tool == "finger" || tool == "unknown"
+    }
 
     private fun MotionEvent.tool(index: Int) = when (getToolType(index)) {
         // 트랙패드로 누르면 도구는 손가락이지만 커서 위치를 가리킨다.

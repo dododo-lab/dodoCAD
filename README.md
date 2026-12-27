@@ -12,15 +12,41 @@ Android용 모바일 CAD 앱입니다. mm 단위 2D 정밀 제도가 기본이�
 
 | 항목 | 상태 |
 |---|---|
-| Rust 커널·렌더러·브리지 | ✅ macOS에서 `cargo test --workspace` **173 / 173 통과** (`-D warnings` 경고 0건, `cargo fmt --check` 통과, `acadrust 0.6.9` DWG 포함) |
+| Rust 커널·렌더러·브리지 | ✅ macOS에서 `cargo test --workspace` **234 / 234 통과** (v0.7.0, 외부 DWG 표본 폴더가 필요한 1개는 제외, `-D warnings` 경고 0건, `cargo fmt --check` 통과) |
 | Android 네이티브 라이브러리 (`.so`) | ✅ `scripts/build-android-rust.sh`로 `arm64-v8a` / `x86_64` ELF 빌드 완료 (오류·경고 0건) |
 | Debug APK (`:app:assembleDebug`) | ✅ `android/app/build/outputs/apk/debug/app-debug.apk` 빌드 성공 (`compileSdk 37.1`) |
-| 단위 테스트 (`:app:testDebugUnitTest`) | ✅ **47 / 47 통과** |
+| 단위 테스트 (`:app:testDebugUnitTest`) | ✅ **69 / 69 통과** (v0.7.0) |
 | Lint (`:app:lintDebug`) | ✅ **오류 0건, 경고 0건** (`No issues found.`) |
-| 계측 테스트 (`:app:connectedDebugAndroidTest`) | ✅ **통과** (`dodocad_arm64` API 37.0, `nativeImportDwg` · `nativeExportPdf` 포함 27개 JNI) |
-| 에뮬레이터 실실행 (폰 · 태블릿 · DWG 외부 열기 · 설정) | ✅ Vulkan 구동, 콜드/웜 `ACTION_VIEW` 열기, `SettingsDialog`, 시스템 설정 왕복, 회전 오류 0건 |
+| 계측 테스트 (`:app:connectedDebugAndroidTest`) | v0.5에서 **통과**, v0.7.0은 **미실행** (`dodocad_arm64` API 37.0, `nativeImportDwg` · `nativeExportPdf` 포함 27개 JNI) |
+| 에뮬레이터 실실행 (폰 · 태블릿 · DWG 외부 열기 · 설정) | v0.5에서 확인, v0.7.0 화면(퀵 옵션 칩 · 정밀 HUD · TalkBack)은 **미확인**. Vulkan 구동, 콜드/웜 `ACTION_VIEW` 열기, `SettingsDialog`, 시스템 설정 왕복, 회전 오류 0건 |
 | PDF 벡터 인쇄 출력 & 로고 시각 검증 | ✅ macOS Quartz 렌더링 확인 (`docs/renders/bracket_01_pdf_page.png`, `docs/renders/dodocad_logo_preview.png`) |
 | 실기기 전용 항목 (물리 S-Pen 배럴/필압 · 실제 트랙패드 · DeX · 폴더블 · 60fps 측정 · 구형 GLES 실기기) | **미검증** (에뮬레이터만 확인) |
+
+### v0.7 추가 기능
+- **이번 출력 옵션**: PDF 영역을 확정하면 캡처 막대의 칩으로 용지 방향(`A4 자동 → 가로 → 세로`), 도면틀, 색상을 바로 바꿉니다. 앱 설정에서 시작하지만 저장된 설정은 바꾸지 않습니다([PdfCaptureBar.kt](android/app/src/main/java/com/dodocad/app/ui/components/PdfCaptureBar.kt)).
+- **영역 오버레이**: 바깥 딤, 안쪽 틴트, 민트 점선, 모서리 표식을 객체 선택 상자와 분리해 그립니다(`PdfCaptureOverlay`).
+- **정밀 HUD**: 좌표에 활성 스냅 이름, 선택한 객체 수, 배율(`px/mm`)을 더했습니다. 좁은 화면에서는 상태를 둘째 줄로 내립니다. 화면 읽기는 단계와 선택 수가 바뀔 때만 자동으로 알립니다.
+- **코어**: 레이어를 ID 맵으로 찾습니다. 교차점 후보는 ID 순서가 아니라 커서와의 거리로 256개를 고르므로 밀집 도면에서도 가까운 교차점을 놓치지 않습니다. 영역 PDF는 R\*-Tree로 객체를 찾고, 시스템 글꼴의 페이스 순서를 재사용합니다.
+- **렌더러**: 두 점 실선 전용 경로, 작업 버퍼 재사용, 선택 집합 조회. 화면에서 0.35px보다 작은 형상과 완전히 벗어난 문자는 그리지 않습니다. 선택·치수·작도 보조선은 항상 그립니다.
+- **브리지**: HUD와 레이어를 리비전이 바뀔 때만 따로 직렬화합니다. 레이어 응답의 `revision`은 그 목록을 게시한 시점의 값입니다.
+- **JNI 계약 v1.4 유지 (총 28개)**: 메서드 추가·변경 없음. HUD에 선택적 필드 `zoomPxPerMm`, `entityCount`만 더했습니다.
+
+밀집 도면(객체 8,600개, 레이어 68개)에서 v0.6.0과 비교한 시간입니다. Apple M1 Max, macOS, Rust 1.99.1 release 빌드에서 번갈아 세 번 실행한 중앙값과 95백분위의 가운데 값이며, Android 기기에서는 재지 않았습니다.
+
+| 연산 | v0.6.0 중앙값 / p95 | v0.7.0 중앙값 / p95 |
+|---|---|---|
+| 공간 쿼리 (반경 10mm) | 4.2 / 6.2 µs | 4.2 / 6.2 µs |
+| 스냅 (일반 배율) | 2.2 / 3.0 µs | 2.2 / 3.1 µs |
+| 스냅 (축소해 조각이 많을 때) | 215 / 270 µs | 84 / 119 µs |
+| 스냅 (한 점 둘레에 조각 600개) | 1,896 / 2,102 µs | 1,256 / 1,540 µs |
+| 전체 객체의 표시 여부 조회 | 141 / 174 µs | 92 / 101 µs |
+| 영역 PDF 출력 | 627 / 741 µs | 199 / 251 µs |
+| 한글 한 줄 PDF 출력 | 282 / 387 µs | 285 / 373 µs |
+
+### v0.6 추가 기능
+- **선택 영역 PDF**: 드래그하거나 두 모서리를 탭해 도면의 일부만 A4에 맞춰 내보냅니다. 영역 밖은 벡터 클리핑으로 자릅니다.
+- **PDF 설정**: 기본 출력 범위(전체·영역·선택한 객체), 용지 방향, 도면틀, 컬러·흑백을 앱 설정에 저장합니다.
+- **JNI 계약 v1.4 (총 28개)**: `nativeExportPdfWithOptions` 추가. 나머지 27개는 그대로입니다.
 
 ### v0.5 추가 기능
 - **DWG 가져오기**: R12~R2018+ 도면을 읽기 전용으로 엽니다([dwg_io.rs](crates/dodo-core/src/dwg_io.rs)). 해독은 순수 Rust 크레이트 `acadrust`가 맡고, 옮기지 못한 객체는 종류와 개수를 알립니다.
@@ -107,7 +133,7 @@ SurfaceView ──────── ANativeWindow ────────▶ �
 - **캡 삼각분할**: lyon 대신 `spade`의 구속 들로네 분할을 씁니다. lyon은 y좌표가 같은 정점이 많으면(예: 볼트 홀 격자) T-접합을 만들어 메시가 수밀하지 않았습니다. 회귀 테스트는 `aligned_hole_grid_is_watertight`입니다.
 - **곡선 연산**: kurbo 없이 선분·호 해석식으로 처리합니다. 지원 형상이 모두 선분과 원호이기 때문입니다.
 - **유니폼 배치**: 그리드는 큰 좌표에서 정밀도를 지키도록 위상과 축 위치를 따로 받습니다. 2D 선분 인스턴스에는 miter 이음 벡터 두 개가 추가되어 56바이트입니다.
-- **HUD 확장 키**: `docRevision`, `name`, `pending`, `badge`, `measure`, `loupe`, `lastError.id`. 계약의 기존 키는 그대로입니다.
+- **HUD 확장 키**: `docRevision`, `name`, `pending`, `badge`, `measure`, `loupe`, `lastError.id`, `zoomPxPerMm`, `entityCount`. 계약의 기존 키는 그대로입니다.
 - **레이어 속성**: `nativeToggleLayer`의 `property`에 `active`(현재 레이어 지정)를 더했습니다.
 - **오류 코드**: 계약에 문서 전용 코드가 없어 `.dodo.json` 오류도 `DXF_IO`로 알립니다.
 
@@ -121,6 +147,12 @@ cargo run -p dodo-render --example render_previews -- docs/renders
 ```
 
 `cargo test`도 `docs/renders/`의 PNG 두 장(1600×1000)을 다시 만들고 축·치수·홀·슬롯 내벽·숨은 엣지를 픽셀로 검사합니다.
+
+밀집 도면의 연산 시간은 다음 명령으로 잽니다.
+
+```sh
+cargo run --release -p dodo-core --example measure_dense
+```
 
 PDF 샘플은 다음 명령으로 다시 만듭니다.
 
@@ -191,7 +223,7 @@ Rust 의존성은 MIT 또는 Apache-2.0 계열이며, DWG를 읽는 `acadrust`�
 ## 제한 사항
 
 - **DXF**: `LINE`, `CIRCLE`, `ARC`, `LWPOLYLINE`, 2D `POLYLINE`, `TEXT`, `INSERT`, `MTEXT`, `ELLIPSE`, `SPLINE`, `HATCH`(ASCII)를 읽습니다. 바이너리 DXF의 `HATCH`는 경고 후 건너뜁니다. 치수는 선과 문자로 분해해 내보내며, 다중행 문자는 줄별 `TEXT`로 내보냅니다. 레이어의 정확한 색·잠금은 dodoCAD 확장 데이터로 보존하며 다른 프로그램에는 가장 가까운 색 번호로 보입니다.
-- **PDF**: 기본 글꼴 Helvetica(WinAnsi)만 씁니다. 한글처럼 표현할 수 없는 문자는 도면명까지 `?`로 바꾸고 경고합니다. 확대하지 않으며 A4 한 장에 맞춰 축소만 합니다.
+- **PDF**: A4 한 장으로만 내보냅니다. 전체와 선택한 객체는 축소만 하고, 영역은 용지를 채우도록 확대할 수 있습니다. 한글과 기호는 시스템 글꼴의 벡터 외곽선으로 넣으며, 시스템 글꼴에도 없는 문자만 `?`로 바꾸고 경고합니다.
 - **STL**: 형식에 단위 정보가 없습니다. 좌표는 mm입니다.
 - **모깎기**: 두 직선 또는 한 폴리선의 이웃한 직선 변만 지원합니다.
 - **옵셋**: 변이 사라질 만큼 큰 거리는 거부합니다.

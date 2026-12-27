@@ -4,6 +4,7 @@ use crate::color::Rgba;
 use crate::font::FontAtlas;
 use bytemuck::{Pod, Zeroable};
 use dodo_core::Vec2;
+use std::mem::take;
 use std::ops::Range;
 
 #[repr(C)]
@@ -57,6 +58,12 @@ pub struct DrawList {
     /// 화면 밖 선분을 버리고 거대한 좌표를 자르는 영역.
     clip_min: Vec2,
     clip_max: Vec2,
+    /// 호출마다 비우고 용량만 재사용하는 작업 버퍼. 쓰는 동안 [`std::mem::take`]로 꺼내므로 중첩해서 불러도
+    /// 서로 덮어쓰지 않고, 끝나면 반드시 되돌려 놓는다.
+    scratch_pts: Vec<Vec2>,
+    scratch_run: Vec<Vec2>,
+    scratch_normals: Vec<Vec2>,
+    scratch_tris: Vec<TriVertex>,
 }
 
 fn f(v: Vec2) -> [f32; 2] {
@@ -69,7 +76,17 @@ fn normal(d: Vec2) -> Vec2 {
 impl DrawList {
     pub fn new(viewport: Vec2) -> Self {
         let margin = Vec2::splat(64.0);
-        Self { segments: vec![], triangles: vec![], commands: vec![], clip_min: -margin, clip_max: viewport + margin }
+        Self {
+            segments: vec![],
+            triangles: vec![],
+            commands: vec![],
+            clip_min: -margin,
+            clip_max: viewport + margin,
+            scratch_pts: vec![],
+            scratch_run: vec![],
+            scratch_normals: vec![],
+            scratch_tris: vec![],
+        }
     }
 
     fn push_segment(&mut self, s: SegmentInstance) {
@@ -82,6 +99,9 @@ impl DrawList {
     }
 
     fn push_triangles(&mut self, v: &[TriVertex]) {
+        if v.is_empty() {
+            return;
+        }
         let start = self.triangles.len() as u32;
         self.triangles.extend_from_slice(v);
         let end = self.triangles.len() as u32;
@@ -92,10 +112,11 @@ impl DrawList {
     }
 
     pub fn fill(&mut self, points: &[Vec2], color: Rgba) {
-        let v: Vec<_> = points.iter().map(|&p| TriVertex { pos: f(p), uv: SOLID_UV, color }).collect();
-        if !v.is_empty() {
-            self.push_triangles(&v);
-        }
+        let mut v = take(&mut self.scratch_tris);
+        v.clear();
+        v.extend(points.iter().map(|&p| TriVertex { pos: f(p), uv: SOLID_UV, color }));
+        self.push_triangles(&v);
+        self.scratch_tris = v;
     }
 
     pub fn fill_rect(&mut self, a: Vec2, b: Vec2, color: Rgba) {
@@ -131,7 +152,14 @@ impl DrawList {
     }
 
     pub fn stroke(&mut self, points: &[Vec2], closed: bool, stroke: Stroke) {
-        let mut p: Vec<Vec2> = Vec::with_capacity(points.len());
+        let mut p = take(&mut self.scratch_pts);
+        p.clear();
+        self.stroke_distinct(&mut p, points, closed, stroke);
+        self.scratch_pts = p;
+    }
+
+    /// `p`에 겹친 점을 뺀 경로를 만들어 긋는다.
+    fn stroke_distinct(&mut self, p: &mut Vec<Vec2>, points: &[Vec2], closed: bool, stroke: Stroke) {
         for &q in points {
             if p.last().is_none_or(|l| l.distance_squared(q) > 1e-6) {
                 p.push(q);
@@ -144,19 +172,45 @@ impl DrawList {
             return;
         }
         if stroke.dash.is_empty() {
-            self.solid(&p, closed && p.len() > 2, stroke);
+            self.solid(p, closed && p.len() > 2, stroke);
         } else {
             if closed {
                 p.push(p[0]);
             }
-            self.dashed(&p, stroke);
+            self.dashed(p, stroke);
         }
     }
 
     fn solid(&mut self, p: &[Vec2], closed: bool, s: Stroke) {
+        if let ([a, b], false) = (p, closed) {
+            return self.single(*a, *b, s);
+        }
+        let mut normals = take(&mut self.scratch_normals);
+        normals.clear();
+        self.joined(&mut normals, p, closed, s);
+        self.scratch_normals = normals;
+    }
+
+    /// 이음이 없는 선분 하나. 양끝이 모두 자기 법선이라 miter를 계산하지 않는다.
+    fn single(&mut self, a: Vec2, b: Vec2, s: Stroke) {
+        let Some((t0, t1)) = self.visible(a, b) else { return };
+        let own = f(normal((b - a).normalize()));
+        self.push_segment(SegmentInstance {
+            a: f(a.lerp(b, t0)),
+            b: f(a.lerp(b, t1)),
+            color: s.color,
+            width_px: s.width as f32,
+            selected: u32::from(s.selected),
+            miter_a: own,
+            miter_b: own,
+        });
+    }
+
+    /// 세 점 이상이거나 닫힌 경로. `normals`는 비어 있는 작업 버퍼다.
+    fn joined(&mut self, normals: &mut Vec<Vec2>, p: &[Vec2], closed: bool, s: Stroke) {
         let n = p.len();
         let count = if closed { n } else { n - 1 };
-        let normals: Vec<Vec2> = (0..count).map(|i| normal((p[(i + 1) % n] - p[i]).normalize())).collect();
+        normals.extend((0..count).map(|i| normal((p[(i + 1) % n] - p[i]).normalize())));
         // 정점 i에서 만나는 두 변의 miter. 한계를 넘으면 직각 끝 + bevel 삼각형으로 바꾼다.
         let miter = |i: usize| -> Option<Vec2> {
             let (before, after) = match (closed, i) {
@@ -200,7 +254,8 @@ impl DrawList {
         let period: f64 = s.dash.iter().sum();
         let solid = Stroke { dash: &[], ..s };
         let mut travelled = 0.0;
-        let mut run: Vec<Vec2> = vec![];
+        let mut run = take(&mut self.scratch_run);
+        run.clear();
         for w in p.windows(2) {
             let (a, b) = (w[0], w[1]);
             let len = a.distance(b);
@@ -238,6 +293,7 @@ impl DrawList {
             travelled += len;
         }
         self.flush(&mut run, solid);
+        self.scratch_run = run;
     }
 
     fn flush(&mut self, run: &mut Vec<Vec2>, s: Stroke) {
@@ -265,7 +321,8 @@ impl DrawList {
         color: Rgba,
     ) {
         let down = normal(dir);
-        let mut out = vec![];
+        let mut out = take(&mut self.scratch_tris);
+        out.clear();
         atlas.layout(text, size as f32, |q| {
             let corner = |x: usize, y: usize| {
                 let px = [q.min[0], q.max[0]][x];
@@ -278,9 +335,8 @@ impl DrawList {
             };
             out.extend([corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 0), corner(1, 1), corner(0, 1)]);
         });
-        if !out.is_empty() {
-            self.push_triangles(&out);
-        }
+        self.push_triangles(&out);
+        self.scratch_tris = out;
     }
 }
 
@@ -322,5 +378,81 @@ mod tests {
         assert!((l.segments[0].miter_b[0].hypot(l.segments[0].miter_b[1]) - 2f32.sqrt()).abs() < 1e-6);
         l.stroke(&[v(0.0, 0.0), v(50.0, 0.0), v(0.0, 2.0)], false, Stroke::solid(2.0, WHITE));
         assert_eq!(l.triangles.len(), 3, "예각은 bevel로 채운다");
+    }
+
+    /// 두 점 전용 경로가 이음을 계산하는 일반 경로와 같은 인스턴스를 만드는지.
+    #[test]
+    fn two_point_strokes_match_the_general_path() {
+        let same = |a: &DrawList, b: &DrawList| {
+            assert_eq!(bytemuck::cast_slice::<_, u8>(&a.segments), bytemuck::cast_slice::<_, u8>(&b.segments));
+            assert_eq!((&a.commands, a.triangles.len()), (&b.commands, b.triangles.len()));
+        };
+        for (a, b) in [
+            (v(10.0, 10.0), v(60.0, 35.0)),
+            (v(90.0, 5.0), v(90.0, 80.0)),
+            // 한쪽 또는 양쪽이 잘리거나 완전히 벗어난 선.
+            (v(-900.0, 20.0), v(50.0, 70.0)),
+            (v(-1e9, 40.0), v(1e9, 41.0)),
+            (v(-900.0, -900.0), v(900.0, -901.0)),
+        ] {
+            for selected in [false, true] {
+                let stroke = Stroke { selected, ..Stroke::solid(2.5, WHITE) };
+                let (mut fast, mut general) = (DrawList::new(v(100.0, 100.0)), DrawList::new(v(100.0, 100.0)));
+                // 겹친 점은 빼고 센다.
+                fast.stroke(&[a, a, b, b], false, stroke);
+                general.joined(&mut vec![], &[a, b], false, stroke);
+                same(&fast, &general);
+            }
+        }
+        let mut l = DrawList::new(v(100.0, 100.0));
+        l.line(v(5.0, 5.0), v(5.0, 5.0), Stroke::solid(1.0, WHITE));
+        l.stroke(&[], true, Stroke::solid(1.0, WHITE));
+        assert!(l.segments.is_empty() && l.commands.is_empty(), "길이가 0이면 그리지 않는다");
+    }
+
+    #[test]
+    fn two_point_dashes_keep_phase() {
+        let mut l = DrawList::new(v(100.0, 100.0));
+        l.line(v(0.0, 50.0), v(25.0, 50.0), Stroke { dash: &[7.0, 4.0], ..Stroke::solid(2.0, WHITE) });
+        let runs: Vec<_> = l.segments.iter().map(|s| (s.a[0], s.b[0])).collect();
+        assert_eq!(runs, [(0.0, 7.0), (11.0, 18.0), (22.0, 25.0)]);
+    }
+
+    /// 앞선 호출의 내용이 새지 않고, 조기에 끝나거나 bevel로 중첩해 불러도 용량을 되돌려 받는다.
+    #[test]
+    fn scratch_buffers_are_reused_without_leaking() {
+        let draw = |l: &mut DrawList| {
+            let solid = Stroke::solid(2.0, WHITE);
+            l.stroke(&[v(0.0, 0.0), v(50.0, 0.0), v(0.0, 2.0)], false, solid);
+            l.stroke(&[v(1.0, 1.0)], false, solid);
+            l.stroke(&[v(9.0, 9.0), v(40.0, 9.0), v(40.0, 40.0)], true, Stroke { dash: &[6.0, 4.0], ..solid });
+            l.fill(&[], WHITE);
+            l.fill_rect(v(1.0, 1.0), v(3.0, 3.0), WHITE);
+        };
+        let mut once = DrawList::new(v(100.0, 100.0));
+        draw(&mut once);
+        let mut twice = DrawList::new(v(100.0, 100.0));
+        draw(&mut twice);
+        let capacity = |l: &DrawList| {
+            [
+                l.scratch_pts.capacity(),
+                l.scratch_run.capacity(),
+                l.scratch_normals.capacity(),
+                l.scratch_tris.capacity(),
+            ]
+        };
+        let warm = capacity(&twice);
+        assert!(warm.iter().all(|c| *c > 0), "{warm:?}");
+        let (segments, triangles) = (twice.segments.len(), twice.triangles.len());
+        draw(&mut twice);
+        assert_eq!(capacity(&twice), warm, "다시 그려도 늘지 않는다");
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&twice.segments[segments..]),
+            bytemuck::cast_slice::<_, u8>(&once.segments)
+        );
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&twice.triangles[triangles..]),
+            bytemuck::cast_slice::<_, u8>(&once.triangles)
+        );
     }
 }

@@ -28,9 +28,11 @@ impl Change {
             }
             Self::Layer { before, after } => {
                 let target = if forward { after } else { before };
-                if let Some(l) = doc.layers.iter_mut().find(|l| l.id == target.id) {
-                    *l = target.clone();
-                }
+                doc.edit_layers(|layers| {
+                    if let Some(l) = layers.iter_mut().find(|l| l.id == target.id) {
+                        *l = target.clone();
+                    }
+                });
             }
             Self::AddLayer { index, layer } => put_layer(doc, *index, layer, forward),
             Self::RemoveLayer { index, layer } => put_layer(doc, *index, layer, !forward),
@@ -45,11 +47,13 @@ impl Change {
 }
 
 fn put_layer(doc: &mut Document, index: usize, layer: &Layer, present: bool) {
-    if present {
-        doc.layers.insert(index, layer.clone());
-    } else {
-        doc.layers.remove(index);
-    }
+    doc.edit_layers(|layers| {
+        if present {
+            layers.insert(index, layer.clone());
+        } else {
+            layers.remove(index);
+        }
+    });
 }
 
 #[derive(Debug, Clone)]

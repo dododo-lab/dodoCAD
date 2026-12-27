@@ -11,6 +11,7 @@ import com.dodocad.app.bridge.PdfDraftSize
 import com.dodocad.app.bridge.PdfRegion
 import com.dodocad.app.bridge.SnapKind
 import com.dodocad.app.ui.components.guide
+import com.dodocad.app.ui.components.zoomText
 import com.dodocad.app.viewmodel.ToolTab
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -43,6 +44,8 @@ class CadJsonTest {
         assertNull(hud.textPrompt)
         assertNull(hud.pdfRegion)
         assertNull(hud.pdfDraftSize)
+        assertEquals(0.0, hud.zoomPxPerMm, 0.0)
+        assertEquals(0, hud.entityCount)
     }
 
     @Test
@@ -172,5 +175,38 @@ class CadJsonTest {
         // 최상위 비트도 부호 없는 정수로 보낸다.
         val high = JSONObject(CadTouchEvent("move", -1, 1, mouse, buttonState = Int.MIN_VALUE).toJson())
         assertEquals(2_147_483_648L, high.getLong("buttonState"))
+    }
+
+    @Test
+    fun parsesZoomAndEntityCount() {
+        val hud = hud("select", """"selection":[4,9],"dimension":null,"zoomPxPerMm":2.375,"entityCount":57""")
+        assertEquals(2.375, hud.zoomPxPerMm, 0.0)
+        assertEquals("선택 수와 전체 수는 다르다", 2 to 57, hud.selection.size to hud.entityCount)
+        val whole = hud("select", """"selection":[],"dimension":null,"zoomPxPerMm":4,"entityCount":${Int.MAX_VALUE}""")
+        assertEquals(4.0, whole.zoomPxPerMm, 0.0)
+        assertEquals(Int.MAX_VALUE, whole.entityCount)
+    }
+
+    /** 확장 필드가 잘못돼도 그 값만 기본값이 되고 HUD의 나머지는 살아 있다. */
+    @Test
+    fun badExtensionFieldsFallBackAlone() {
+        for (bad in listOf("null", "\"3\"", "true", "{}", "[1]", "-1", "1e999", "-0.5")) {
+            val hud = hud("line", """"selection":[4],"dimension":null,"zoomPxPerMm":$bad,"entityCount":$bad""")
+            assertEquals(bad, 0.0, hud.zoomPxPerMm, 0.0)
+            assertEquals(bad, 0, hud.entityCount)
+            assertEquals(CadTool.Line to listOf(4L), hud.tool to hud.selection)
+        }
+        for (bad in listOf("2.5", "2147483648", "9223372036854775807", "1e30")) {
+            assertEquals(bad, 0, hud("line", """"selection":[],"dimension":null,"entityCount":$bad""").entityCount)
+        }
+    }
+
+    @Test
+    fun zoomIsShortAndHiddenWhenUnknown() {
+        assertEquals(
+            listOf("2.4", "0.1", "<0.1", "<0.1", "100000.0"),
+            listOf(2.375, 0.05, 0.049, 1e-4, 1e5).map(Double::zoomText),
+        )
+        for (bad in listOf(0.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY)) assertNull(bad.zoomText())
     }
 }

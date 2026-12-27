@@ -5,6 +5,9 @@ use crate::{Document, EntityId, Geometry, Vec2};
 use std::collections::BTreeSet;
 use std::f64::consts::FRAC_PI_2;
 
+/// 교차점을 구할 때 비교하는 조각 수의 상한. 극단적으로 밀집한 도면에서도 프레임 예산을 지킨다.
+const MAX_INTERSECTION_PIECES: usize = 256;
+
 /// 선언 순서가 화면 거리 동률일 때의 우선순위다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SnapKind {
@@ -175,7 +178,7 @@ impl Document {
         let area = Aabb::around(cursor, radius);
         let near: Vec<_> = self.query(area).into_iter().filter(|e| self.is_editable(e)).collect();
         let mut out = vec![];
-        let mut pieces: Vec<(EntityId, Seg)> = vec![];
+        let mut pieces: Vec<(EntityId, Seg, Aabb)> = vec![];
         for e in near {
             let mut add = |kind, point: Vec2| {
                 if s.is_enabled(kind) && point.distance(cursor) <= radius {
@@ -212,17 +215,19 @@ impl Document {
                         }
                     }
                 }
-                if seg.bbox().intersects(area) {
-                    pieces.push((e.id, seg));
+                let bounds = seg.bbox();
+                if bounds.intersects(area) {
+                    pieces.push((e.id, seg, bounds));
                 }
             }
         }
         if s.is_enabled(SnapKind::Intersection) {
-            // 커서 주변 조각만 비교한다. 극단적으로 밀집한 도면에서도 프레임 예산을 지키도록 제한한다.
-            pieces.truncate(256);
-            for (i, (id, a)) in pieces.iter().enumerate() {
-                for (other, b) in &pieces[i + 1..] {
-                    if id == other {
+            keep_nearest(&mut pieces, cursor);
+            for (i, (id, a, a_bounds)) in pieces.iter().enumerate() {
+                // 교차 판정이 끝점을 EPS만큼 허용하므로 경계 검사도 같은 여유를 둔다.
+                let reach = a_bounds.inflate(EPS);
+                for (other, b, b_bounds) in &pieces[i + 1..] {
+                    if id == other || !reach.intersects(*b_bounds) {
                         continue;
                     }
                     out.extend(
@@ -237,6 +242,22 @@ impl Document {
         }
         out
     }
+}
+
+/// 커서에서 유한한 조각까지의 거리가 가까운 순으로 상한만큼만 남긴다. 동률은 ID와 원래 조각 순서로 정한다.
+///
+/// 남긴 조각은 다시 원래 순서로 돌려놓는다. 커서가 움직여 거리 순위가 바뀌어도 같은 쌍은 같은 방향으로
+/// 계산되어 교차점 좌표가 흔들리지 않으므로 이탈 반경의 스냅 유지가 끊기지 않는다.
+fn keep_nearest(pieces: &mut Vec<(EntityId, Seg, Aabb)>, cursor: Vec2) {
+    if pieces.len() <= MAX_INTERSECTION_PIECES {
+        return;
+    }
+    // `pieces`는 ID 오름차순이고 같은 객체 안에서는 조각 순서이므로 위치가 곧 동률 기준이다.
+    let mut order: Vec<(f64, usize)> = pieces.iter().enumerate().map(|(i, p)| (p.1.distance(cursor), i)).collect();
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    order.truncate(MAX_INTERSECTION_PIECES);
+    order.sort_unstable_by_key(|&(_, i)| i);
+    *pieces = order.into_iter().map(|(_, i)| pieces[i]).collect();
 }
 
 /// 기준점에서 조각에 내린 수선의 발(유효 구간 안).

@@ -87,6 +87,19 @@
     <string name="pdf_area_size">선택 영역 %1$s × %2$s mm</string>
     <string name="pdf_area_save">PDF 저장</string>
     <string name="pdf_area_retry">다시 지정</string>
+    <string name="pdf_options_group">이번 출력에만 적용</string>
+    <string name="pdf_option_orientation">용지 방향</string>
+    <string name="pdf_option_frame">도면틀</string>
+    <string name="pdf_option_color">인쇄 색상</string>
+    <string name="pdf_chip_auto">A4 자동</string>
+    <string name="pdf_chip_landscape">가로</string>
+    <string name="pdf_chip_portrait">세로</string>
+    <string name="pdf_chip_frame">도면틀</string>
+    <string name="pdf_chip_no_frame">무틀</string>
+    <string name="pdf_chip_color">컬러</string>
+    <string name="pdf_chip_monochrome">흑백</string>
+    <string name="pdf_state_frame">도면틀과 표제란 포함</string>
+    <string name="pdf_state_no_frame">도면틀과 표제란 제외</string>
     <string name="pdf_area_missing">PDF로 내보낼 영역을 먼저 지정하세요</string>
     <string name="pdf_selection_empty">내보낼 객체를 먼저 선택하세요</string>
     <string name="pdf_save_failed">PDF를 저장하지 못했습니다. 저장 위치를 확인하세요</string>
@@ -101,6 +114,12 @@
     <string name="snap_grid">그리드</string>
     <string name="snap_ortho">직교</string>
     <string name="snap_polar">극좌표</string>
+
+    <string name="hud_snap_intersection">교차</string>
+    <string name="hud_selected">%1$d개 선택</string>
+    <string name="hud_deselected">선택 해제</string>
+    <string name="hud_zoom">%1$s px/mm</string>
+    <string name="hud_zoom_wide">1 mm = %1$s px</string>
 
     <string name="grid_step">그리드 간격 (mm)</string>
     <string name="grid_step_value">그리드 간격 %1$s mm</string>

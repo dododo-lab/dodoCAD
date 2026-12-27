@@ -125,6 +125,10 @@ data class HudState(
     val warnings: List<String> = emptyList(),
     val pdfRegion: PdfRegion? = null,
     val pdfDraftSize: PdfDraftSize? = null,
+    /** 2D 카메라의 배율(화면 px/mm). 모르면 0이다. */
+    val zoomPxPerMm: Double = 0.0,
+    /** 숨긴 것까지 포함한 문서 전체의 객체 수. [selection]의 크기와 다르다. */
+    val entityCount: Int = 0,
 ) {
     /** PDF 영역을 지정하는 중이라 편집을 잠그는 상태. */
     val capturingPdf: Boolean get() = tool == CadTool.PdfArea
@@ -172,6 +176,10 @@ object CadJson {
     private fun JSONObject.objectOrNull(key: String): JSONObject? = if (isNull(key)) null else getJSONObject(key)
 
     private fun JSONObject.stringOrNull(key: String): String? = if (isNull(key)) null else getString(key)
+
+    /** 확장 키의 유한한 수. 누락·`null`·다른 형식이면 `null`이라 나머지 응답을 버리지 않는다. */
+    private fun JSONObject.finiteOrNull(key: String): Double? =
+        (opt(key) as? Number)?.toDouble()?.takeIf(Double::isFinite)
 
     private fun JSONObject.px(key: String): Float = getDouble(key).toFloat()
 
@@ -244,6 +252,10 @@ object CadJson {
                 pdfDraftSize = data.objectOrNull("pdfDraftSize")?.run {
                     PdfDraftSize(getDouble("widthMm"), getDouble("heightMm"))
                 },
+                // v0.6까지의 응답에는 아래 두 키가 없다.
+                zoomPxPerMm = data.finiteOrNull("zoomPxPerMm")?.takeIf { it > 0.0 } ?: 0.0,
+                entityCount = data.finiteOrNull("entityCount")
+                    ?.takeIf { it in 0.0..Int.MAX_VALUE.toDouble() && it % 1.0 == 0.0 }?.toInt() ?: 0,
             )
         } catch (_: JSONException) {
             null

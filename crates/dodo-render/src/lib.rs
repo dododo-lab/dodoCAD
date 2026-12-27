@@ -12,7 +12,7 @@ pub mod window;
 
 pub use gpu::{Gpu, GpuOptions, RenderError};
 pub use renderer::{Frame, Renderer, Scene3D};
-pub use scene2d::{Cursor, Loupe, Overlay, Scene2D, SelectionBox};
+pub use scene2d::{Cursor, Loupe, Overlay, PdfCaptureOverlay, Scene2D, SelectionBox};
 
 /// 통합된 WGSL 원본(검증 테스트용).
 pub const SHADERS: [(&str, &str); 6] = [

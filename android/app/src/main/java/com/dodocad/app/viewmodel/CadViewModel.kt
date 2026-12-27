@@ -120,6 +120,8 @@ data class CadUiState(
     val textError: CadError? = null,
     val settings: AppSettings = AppSettings(),
     val settingsOpen: Boolean = false,
+    /** 영역 출력에만 쓰는 임시 옵션. 캡처를 시작할 때 설정에서 복사하고 끝나면 버린다. */
+    val pdfOptions: PdfQuickOptions? = null,
     val failed: Boolean = false,
 ) {
     val dirty: Boolean get() = savedRevision.isNotEmpty() && hud.docRevision != savedRevision
@@ -138,6 +140,32 @@ data class CadUiState(
             val draft = keypadDraft ?: return latest
             return if (docked || draft.fields != latest.fields) draft.resume(latest) else draft
         }
+
+    /**
+     * 네이티브의 새 상태를 받는다. 바뀌지 않은 쪽은 `null`이며 그대로 둔다.
+     *
+     * 네이티브가 영역 지정을 끝냈으면(저장, 다른 도면 열기) 임시 출력 옵션도 버린다.
+     */
+    fun receive(change: NativeStateReader.Change): CadUiState {
+        val next = change.hud ?: hud
+        return copy(
+            hud = next,
+            layers = change.layers ?: layers,
+            // 자리가 바뀌거나 사라지면 이전 문자의 오류를 남기지 않는다.
+            textError = textError.takeIf { next.textPrompt == hud.textPrompt },
+            pdfOptions = pdfOptions.takeUnless { hud.capturingPdf && !next.capturingPdf },
+        )
+    }
+
+    fun beginPdfArea(): CadUiState = copy(pdfOptions = PdfQuickOptions.of(settings))
+
+    fun endPdfArea(): CadUiState = copy(pdfOptions = null)
+
+    /** 지금 상태로 고정한 출력 요청. 임시 옵션은 영역 출력에만 쓴다. */
+    fun pdfRequest(scope: PdfExportScope): PdfExportRequest? {
+        val options = pdfOptions.takeIf { scope == PdfExportScope.Region }
+        return PdfExportRequest.of(scope, options?.applyTo(settings) ?: settings, hud)
+    }
 
     /** 창 유형을 반영한 상태. 넓은 태블릿에서 시작하면 레이어 도크를 펼쳐 둔다. */
     fun on(next: WindowLayout): CadUiState = when {
@@ -224,8 +252,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     private var busyJobs = 0
 
     private var generation = 0L
-    private var hudText = ""
-    private var layersText = ""
+    private val nativeState = NativeStateReader()
     private var seenHaptic = 0L
     private var seenError = 0L
     private var tabBeforeSelection: ToolTab? = null
@@ -313,23 +340,11 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
 
     private fun refresh(): Boolean {
         val native = bridge ?: return false
-        val hudJson = native.hudJson()
-        if (hudJson == hudText) return false
-        hudText = hudJson
-        val hud = CadJson.hud(hudJson) ?: return false
-        val layersJson = native.layersJson()
-        val layers = if (layersJson == layersText) null else CadJson.layers(layersJson)
-        layersText = layersJson
+        val change = nativeState.read(native.hudJson(), native.layersJson()) ?: return false
         val previous = mutableState.value
-        mutableState.update {
-            it.copy(
-                hud = hud,
-                layers = layers ?: it.layers,
-                tab = nextTab(it, hud),
-                // 자리가 바뀌거나 사라지면 이전 문자의 오류를 남기지 않는다.
-                textError = it.textError.takeIf { _ -> hud.textPrompt == it.hud.textPrompt },
-            )
-        }
+        mutableState.update { it.receive(change).copy(tab = change.hud?.let { hud -> nextTab(it, hud) } ?: it.tab) }
+        // 레이어만 바뀌었으면 HUD의 알림은 이미 처리했다.
+        val hud = change.hud ?: return true
 
         // 다른 도면을 여는 등 네이티브가 먼저 지정을 끝냈으면 되돌릴 도구도 잊는다.
         if (previous.hud.capturingPdf && !hud.capturingPdf) toolBeforeCapture = null
@@ -632,7 +647,8 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
                 return@runBusy
             }
             mutableState.update {
-                it.copy(title = loaded.name, savedRevision = it.hud.docRevision, keypadDraft = null).hideOverlay()
+                it.copy(title = loaded.name, savedRevision = it.hud.docRevision, keypadDraft = null)
+                    .endPdfArea().hideOverlay()
             }
             if (loaded.response.warnings.isNotEmpty()) {
                 warn(loaded.response.warnings)
@@ -745,8 +761,10 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         refresh()
         val hud = mutableState.value.hud
         if (busyJobs > 0 || pdfRequest != null || hud.capturingPdf) return
+        if (bridge == null) return
         toolBeforeCapture = hud.tool
         closeOverlay()
+        mutableState.update(CadUiState::beginPdfArea)
         send { setTool(CadTool.PdfArea) }
     }
 
@@ -762,7 +780,20 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         if (busyJobs > 0) return
         val previous = toolBeforeCapture ?: return
         toolBeforeCapture = null
+        mutableState.update(CadUiState::endPdfArea)
         send { setTool(toolAfterCapture(previous, mutableState.value.hud)) }
+    }
+
+    fun nextPdfOrientation() = changePdfOptions(PdfQuickOptions::nextOrientation)
+
+    fun togglePdfFrame() = changePdfOptions(PdfQuickOptions::toggleFrame)
+
+    fun togglePdfColor() = changePdfOptions(PdfQuickOptions::toggleColor)
+
+    /** 이번 출력에만 쓸 옵션을 바꾼다. 저장창을 열었거나 쓰는 중이면 이미 고정한 요청과 어긋나지 않게 막는다. */
+    private fun changePdfOptions(change: (PdfQuickOptions) -> PdfQuickOptions) {
+        if (busyJobs > 0 || pdfRequest != null) return
+        mutableState.update { it.copy(pdfOptions = it.pdfOptions?.let(change)) }
     }
 
     /** 확정한 영역으로 저장을 요청한다. 참이면 시스템 저장창을 열어야 한다. */
@@ -772,8 +803,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     private fun preparePdf(scope: PdfExportScope): Boolean {
         if (bridge == null || busyJobs > 0 || pdfRequest != null) return false
         refresh()
-        val s = mutableState.value
-        val request = PdfExportRequest.of(scope, s.settings, s.hud)
+        val request = mutableState.value.pdfRequest(scope)
         if (request == null) {
             val reason = if (scope == PdfExportScope.Region) R.string.pdf_area_missing else R.string.pdf_selection_empty
             pendingMessages.trySend(CadMessage(text(reason)))
@@ -822,6 +852,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
             val hud = mutableState.value.hud
             announceSaved(hud.warnings)
             toolBeforeCapture = null
+            mutableState.update(CadUiState::endPdfArea)
             // 이미 선택 도구면 다시 고르지 않는다. 다시 고르면 선택이 풀린다.
             if (hud.solid || hud.tool != CadTool.Select) send { setTool(CadTool.Select) }
         }

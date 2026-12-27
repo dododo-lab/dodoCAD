@@ -54,6 +54,11 @@ val SnapKind.label: Int
         SnapKind.Polar -> R.string.snap_polar
     }
 
+/** 정밀 HUD의 짧은 이름. */
+@get:StringRes
+val SnapKind.badge: Int
+    get() = if (this == SnapKind.Intersection) R.string.hud_snap_intersection else label
+
 @get:StringRes
 val DimensionField.label: Int
     get() = when (this) {
@@ -88,6 +93,23 @@ val PdfColorMode.label: Int
         PdfColorMode.Monochrome -> R.string.pdf_color_monochrome
     }
 
+/** 캡처 막대의 칩 문구. */
+@get:StringRes
+val PdfOrientation.chip: Int
+    get() = when (this) {
+        PdfOrientation.Auto -> R.string.pdf_chip_auto
+        PdfOrientation.Landscape -> R.string.pdf_chip_landscape
+        PdfOrientation.Portrait -> R.string.pdf_chip_portrait
+    }
+
+@get:StringRes
+val PdfOrientation.state: Int
+    get() = when (this) {
+        PdfOrientation.Auto -> R.string.pdf_summary_auto
+        PdfOrientation.Landscape -> R.string.pdf_summary_landscape
+        PdfOrientation.Portrait -> R.string.pdf_summary_portrait
+    }
+
 /** 여러 단계를 거치는 도구의 다음 동작 안내. */
 @get:StringRes
 val HudState.guide: Int?
@@ -116,6 +138,12 @@ fun Double.mm(decimals: Int = 2): String {
     val text = String.format(Locale.ROOT, "%.${decimals}f", this)
     // 0으로 반올림된 음수에 부호만 남지 않게 한다.
     return if (text.none { it in '1'..'9' }) text.removePrefix("-") else text
+}
+
+/** 소수 첫째 자리까지 적은 배율(px/mm). 0으로 보일 만큼 작으면 따로 적고, 값을 모르면 `null`이다. */
+fun Double.zoomText(): String? = when {
+    !isFinite() || this <= 0.0 -> null
+    else -> mm(1).takeIf { it != "0.0" } ?: "<0.1"
 }
 
 /** PDF 영역의 변 길이. 최대 소수 둘째 자리이며 0으로 보일 만큼 작은 값은 따로 적는다. */

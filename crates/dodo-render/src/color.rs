@@ -19,6 +19,9 @@ pub const PROFILE_FILL: u32 = 0x274862;
 pub const WINDOW_BOX: u32 = 0x529FFF;
 pub const CROSSING_BOX: u32 = 0x63ED99;
 pub const OUTLINE_VARIANT: u32 = 0x2B394A;
+/// PDF 영역 바깥을 덮는 마스크와 확정 표식의 속.
+pub const PDF_MASK: u32 = 0x05090D;
+pub const PDF_HANDLE_CORE: u32 = 0x092126;
 
 fn channel(v: u8) -> f32 {
     let c = f32::from(v) / 255.0;

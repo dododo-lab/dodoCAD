@@ -166,7 +166,7 @@ pub fn export_with_options(doc: &Document, options: &PdfOptions) -> Result<(Vec<
     let Layout { page, sheet, shift, clip } = layout;
 
     let mut missing = sheet.missing;
-    let mut out = Content::default();
+    let mut out = Content::for_objects(sheet.items.len());
     if let Some(clip) = clip {
         out.begin_clip(clip);
     }
@@ -193,17 +193,19 @@ pub fn export_with_options(doc: &Document, options: &PdfOptions) -> Result<(Vec<
 
 /// 범위에 드는 표시 객체와 펜을 문서 순서대로 모은다.
 fn collect<'a>(doc: &'a Document, options: &PdfOptions) -> Result<Vec<(&'a Entity, Pen)>> {
-    let visible = doc.entities().filter_map(|e| doc.layer(e.layer).filter(|l| l.visible).map(|l| (e, l)));
+    let shown = |e: &'a Entity| doc.layer(e.layer).filter(|l| l.visible).map(|l| (e, l));
     let pen = |(e, l): (&'a Entity, &Layer)| (e, Pen::of(e, l, options.monochrome));
     match &options.scope {
-        PdfScope::All => Ok(visible.map(pen).collect()),
+        PdfScope::All => Ok(doc.entities().filter_map(shown).map(pen).collect()),
         PdfScope::Region(region) => {
             validate_region(*region)?;
-            Ok(visible.filter(|(e, _)| e.geometry.bbox().intersects(*region)).map(pen).collect())
+            // 공간 인덱스의 경계는 호의 중심까지 품어 실제보다 넓으므로 정확한 경계로 한 번 더 거른다.
+            let near = doc.query(*region).into_iter().filter(|e| e.geometry.bbox().intersects(*region));
+            Ok(near.filter_map(shown).map(pen).collect())
         }
         PdfScope::Selection(ids) => {
             let ids: HashSet<EntityId> = ids.iter().copied().collect();
-            let items: Vec<_> = visible.filter(|(e, _)| ids.contains(&e.id)).map(pen).collect();
+            let items: Vec<_> = doc.entities().filter(|e| ids.contains(&e.id)).filter_map(shown).map(pen).collect();
             if items.is_empty() {
                 return Err(CadError::NotFound("내보낼 객체를 먼저 선택하세요".into()));
             }
@@ -586,13 +588,22 @@ fn decimal(v: f64, digits: usize) -> String {
 }
 
 /// 페이지 콘텐츠 스트림. 받는 좌표와 길이는 모두 종이 mm다.
-#[derive(Default)]
 struct Content {
     text: String,
     invalid: bool,
 }
 
 impl Content {
+    /// 객체 하나가 차지하는 평균 길이와, 객체가 아주 많을 때도 미리 잡는 상한(바이트).
+    const BYTES_PER_OBJECT: usize = 192;
+    const MAX_RESERVE: usize = 4 * 1024 * 1024;
+
+    /// 객체 수에 비례해 버퍼를 미리 잡는다. 상한을 넘는 몫은 쓰면서 늘린다.
+    fn for_objects(count: usize) -> Self {
+        // 도면틀과 표제란의 몫을 더한다.
+        let bytes = count.saturating_mul(Self::BYTES_PER_OBJECT).saturating_add(2048).min(Self::MAX_RESERVE);
+        Self { text: String::with_capacity(bytes), invalid: false }
+    }
     fn number(&mut self, v: f64, digits: usize) {
         self.invalid |= !v.is_finite();
         self.text.push_str(&decimal(v, digits));
@@ -911,6 +922,13 @@ mod tests {
         for ((_, a), (_, b)) in items.iter().zip(&color) {
             assert!(a.width == b.width && a.line_type == b.line_type, "선폭과 선종류는 그대로다");
         }
+    }
+
+    #[test]
+    fn content_reserve_scales_and_is_bounded() {
+        let reserve = |n| Content::for_objects(n).text.capacity();
+        assert!(reserve(0) > 0 && reserve(1000) >= 1000 * Content::BYTES_PER_OBJECT);
+        assert!(reserve(usize::MAX) <= Content::MAX_RESERVE + 64, "오버플로와 과대 할당이 없다");
     }
 
     #[test]

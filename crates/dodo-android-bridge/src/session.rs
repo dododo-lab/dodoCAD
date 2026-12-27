@@ -11,9 +11,10 @@ use dodo_core::{
     pdf_io::{self, PdfOptions, PdfOrientation, PdfScope},
     sample, stl,
 };
-use dodo_render::{Cursor, Frame, Loupe, Overlay, Scene2D, Scene3D, SelectionBox};
+use dodo_render::{Cursor, Frame, Loupe, Overlay, PdfCaptureOverlay, Scene2D, Scene3D, SelectionBox};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 type ApiResult<T = ()> = Result<T, ApiError>;
 
@@ -37,8 +38,6 @@ const DEFAULT_TEXT_HEIGHT_MM: f64 = 5.0;
 const SCROLL_ZOOM: f64 = 0.15;
 /// 이 값 이하의 폭이나 높이는 PDF 영역으로 받지 않는다(mm).
 const MIN_PDF_REGION_MM: f64 = 1e-6;
-/// PDF 영역의 첫 모서리에 찍는 사각형의 반폭.
-const PDF_CORNER_DP: f64 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -253,6 +252,8 @@ struct Solid {
 }
 
 pub struct Session {
+    /// 프로세스에서 하나뿐인 번호. 새 세션의 리비전이 이전 세션과 겹쳐도 구분한다.
+    id: u64,
     editor: Editor,
     mode: Mode,
     tool: Tool,
@@ -291,6 +292,8 @@ pub struct Session {
     /// 문서를 통째로 바꿀 때마다 증가해 이전 문서의 이력 위치와 구분한다.
     document_serial: u64,
     revision: u64,
+    /// 레이어 목록이나 활성 레이어가 바뀔 때만 증가한다. 커서와 시점은 올리지 않는다.
+    layers_revision: u64,
     counter: u64,
     now_ns: i64,
     last_height_ns: Option<i64>,
@@ -299,7 +302,9 @@ pub struct Session {
 
 impl Session {
     pub fn new(density: f64) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             editor: Editor::new(sample::bracket()),
             mode: Mode::Plan,
             tool: Tool::Select,
@@ -331,6 +336,7 @@ impl Session {
             warnings: vec![],
             document_serial: 1,
             revision: 1,
+            layers_revision: 1,
             counter: 0,
             now_ns: 0,
             last_height_ns: None,
@@ -340,8 +346,14 @@ impl Session {
 
     // ── 상태 조회 ──────────────────────────────────────────────
 
+    pub fn id(&self) -> u64 {
+        self.id
+    }
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+    pub fn layers_revision(&self) -> u64 {
+        self.layers_revision
     }
     pub fn doc(&self) -> &Document {
         self.editor.doc()
@@ -369,6 +381,17 @@ impl Session {
     fn buzz(&mut self, kind: &'static str) {
         let id = self.next_id();
         self.haptic = Some(Haptic { id, kind, time_ns: self.now_ns });
+    }
+
+    /// 레이어를 바꿀 수 있는 편집을 실행하고, 실제로 달라졌을 때만 레이어 리비전을 올린다.
+    fn edit_layers<T>(&mut self, edit: impl FnOnce(&mut Editor) -> T) -> T {
+        let state = |e: &Editor| (e.doc().layers().to_vec(), e.doc().active_layer());
+        let before = state(&self.editor);
+        let result = edit(&mut self.editor);
+        if state(&self.editor) != before {
+            self.layers_revision += 1;
+        }
+        result
     }
 
     /// 명령 결과를 HUD 오류·햅틱에 반영한다.
@@ -601,14 +624,14 @@ impl Session {
     pub fn undo(&mut self) -> ApiResult {
         self.reset_command();
         self.last_height_ns = None;
-        self.editor.undo();
+        self.edit_layers(Editor::undo);
         Ok(())
     }
 
     pub fn redo(&mut self) -> ApiResult {
         self.reset_command();
         self.last_height_ns = None;
-        self.editor.redo();
+        self.edit_layers(Editor::redo);
         Ok(())
     }
 
@@ -628,7 +651,7 @@ impl Session {
             }
         };
         let before = self.editor.history().position();
-        self.editor.execute(command)?;
+        self.edit_layers(|e| e.execute(command))?;
         self.reset_command();
         Ok(self.editor.history().position() != before)
     }
@@ -636,7 +659,8 @@ impl Session {
     /// 새 레이어를 만들고 활성화한다.
     pub fn add_layer(&mut self, name: &str, color_hex: &str) -> ApiResult<bool> {
         parse_hex(color_hex).ok_or_else(|| ApiError::field("colorHex", "색상은 #RRGGBB 형식이어야 합니다"))?;
-        self.editor.add_layer(name, color_hex).map_err(|e| ApiError { field: Some("name".into()), ..e.into() })?;
+        self.edit_layers(|e| e.add_layer(name, color_hex))
+            .map_err(|e| ApiError { field: Some("name".into()), ..e.into() })?;
         self.reset_command();
         self.buzz("confirm");
         Ok(true)
@@ -644,7 +668,9 @@ impl Session {
 
     /// 레이어를 지우고 소속 형상을 남은 레이어로 옮긴다.
     pub fn delete_layer(&mut self, id: i64) -> ApiResult<bool> {
-        self.editor.delete_layer(layer_id(id)?).map_err(|e| ApiError { field: Some("layerId".into()), ..e.into() })?;
+        let layer = layer_id(id)?;
+        self.edit_layers(|e| e.delete_layer(layer))
+            .map_err(|e| ApiError { field: Some("layerId".into()), ..e.into() })?;
         self.reset_command();
         self.buzz("delete");
         Ok(true)
@@ -709,6 +735,7 @@ impl Session {
     fn open(&mut self, doc: Document, keep_camera: bool) {
         self.editor = Editor::new(doc);
         self.document_serial += 1;
+        self.layers_revision += 1;
         self.reset_command();
         self.pdf = PdfCapture::default();
         self.camera_3d = None;
@@ -1565,20 +1592,18 @@ impl Session {
 
     // ── 표시 상태 ─────────────────────────────────────────────
 
-    /// PDF 영역의 프레임. 월드 좌표를 지금 카메라로 다시 투영하므로 탐색해도 도면에 붙어 있다.
-    fn pdf_frame(&self) -> Option<SelectionBox> {
+    /// PDF 영역 오버레이. 월드 좌표를 지금 카메라로 다시 투영하므로 탐색해도 도면에 붙어 있다.
+    /// 대기 중이면 `None`이고, 첫 모서리만 찍었으면 두 점이 같다.
+    fn pdf_frame(&self) -> Option<PdfCaptureOverlay> {
         let px = |p: Vec2| self.doc().camera.world_to_screen(p, self.viewport);
-        let (start_px, end_px) = match self.pdf {
+        let (a, b) = match self.pdf {
             PdfCapture { region: Some(r), .. } => (px(r.min), px(r.max)),
             PdfCapture { drag: Some((a, b)), .. } => (px(a), px(b)),
-            PdfCapture { corner: Some(c), .. } => {
-                let half = Vec2::splat(PDF_CORNER_DP * self.density);
-                (px(c) - half, px(c) + half)
-            }
+            PdfCapture { corner: Some(c), .. } => (px(c), px(c)),
             _ => return None,
         };
-        // 끄는 방향과 관계없이 같은 민트 점선으로 그린다.
-        Some(SelectionBox { start_px, end_px, mode: BoxMode::Crossing })
+        // 화면의 Y축은 월드와 반대라 투영한 뒤에 축마다 크기를 비교한다.
+        Some(PdfCaptureOverlay { min_px: a.min(b), max_px: a.max(b), confirmed: self.pdf.region.is_some() })
     }
 
     fn overlay(&self) -> Overlay {
@@ -1638,7 +1663,8 @@ impl Session {
                 snap: a.snap.map(|s| s.kind),
             }),
             tracking: aim.filter(|_| constrained).and_then(|a| Some((reference?, a.point))),
-            selection_box: self.selection_box.or_else(|| self.pdf_frame()),
+            selection_box: self.selection_box,
+            pdf_capture: self.pdf_frame(),
             loupe: self.loupe,
             hover: self.hover.or(self.picks.first().map(|k| k.0)),
         }
@@ -1732,6 +1758,9 @@ impl Session {
                 let size = (b - a).abs();
                 json!({"widthMm": size.x, "heightMm": size.y})
             }),
+            // 2D 카메라의 배율과, 숨긴 것까지 포함한 문서 전체의 객체 수.
+            "zoomPxPerMm": self.doc().camera.px_per_mm,
+            "entityCount": self.doc().entities().len(),
             "badge": badge,
             "measure": self.measure,
             "loupe": self.loupe.map(|l| json!({

@@ -11,15 +11,20 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +48,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.dodocad.app.R
 import com.dodocad.app.bridge.DimensionField
@@ -52,43 +60,134 @@ import com.dodocad.app.ui.theme.KeypadStyle
 import com.dodocad.app.ui.theme.NumberStyle
 import kotlinx.coroutines.delay
 
-/** 좌표·스냅·측정값 표시줄. 누르면 치수 키패드를 연다. */
+private val HudShape = RoundedCornerShape(13.dp)
+private val BadgeShape = RoundedCornerShape(7.dp)
+private val SelectionColor = Color(0xFF203B50)
+
+/**
+ * 좌표·스냅·선택 수·배율·측정값 표시줄. 전체가 한 버튼이며 누르면 치수 키패드를 연다.
+ *
+ * 좁은 도면에서는 상태를 좌표 아래 줄로 내린다. 넓어도 자리가 모자라면 X, Y, 배지 사이에서만 줄을 바꾼다.
+ */
 @Composable
 fun PrecisionHud(hud: HudState, decimals: Int, onInput: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val hint = stringResource(if (hud.awaitingScale) R.string.scale_input else R.string.keypad)
-    Row(
-        modifier = modifier
-            .clip(KeyShape)
-            .background(colors.surface.copy(alpha = 0.92f))
-            .border(1.dp, colors.outlineVariant, KeyShape)
-            .clickable(onClickLabel = hint, onClick = onInput)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.Center) {
-            // 단계가 바뀔 때만 읽히도록 계속 변하는 좌표와 노드를 나눈다.
+    BoxWithConstraints(modifier) {
+        val stacked = maxWidth <= 550.dp
+        Column(
+            modifier = Modifier
+                .clip(HudShape)
+                .background(BarColor.copy(alpha = 0.92f))
+                .border(1.dp, BarOutline, HudShape)
+                .clickable(onClickLabel = hint, role = Role.Button, onClick = onInput)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        ) {
             hud.guide?.let {
                 Text(
                     stringResource(it),
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.primary,
                     maxLines = 1,
                 )
             }
-            val cursor = hud.cursor
-            Text(
-                text = if (cursor == null) "X —  Y —" else "X ${cursor.x.mm(decimals)}  Y ${cursor.y.mm(decimals)} mm",
-                style = NumberStyle,
-                color = colors.onSurface,
-                maxLines = 2,
-            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Coordinate("X", hud.cursor?.x?.mm(decimals))
+                Coordinate("Y", hud.cursor?.y?.mm(decimals)?.plus(" mm"))
+                hud.measure?.let { Text(it, style = NumberStyle, color = colors.primary, maxLines = 1) }
+                if (!stacked) StatusBadges(hud, wide = true)
+            }
+            if (stacked) StatusBadges(hud, wide = false)
         }
-        hud.measure?.let { Text(it, style = NumberStyle, color = colors.primary, maxLines = 1) }
+        HudAnnouncement(hud)
     }
+}
+
+@Composable
+private fun Coordinate(axis: String, value: String?) {
+    val mint = MaterialTheme.colorScheme.primary
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = mint)) { append(axis) }
+            append(' ')
+            append(value ?: "—")
+        },
+        style = NumberStyle,
+        color = BarText,
+        softWrap = false,
+        maxLines = 1,
+    )
+}
+
+/** 활성 스냅 하나, 선택한 객체 수, 배율. 보일 것이 없으면 자리를 차지하지 않는다. */
+@Composable
+private fun StatusBadges(hud: HudState, wide: Boolean) {
+    val zoom = hud.zoomPxPerMm.zoomText()
+    if (hud.snap == null && hud.selection.isEmpty() && zoom == null) return
+    val colors = MaterialTheme.colorScheme
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        hud.snap?.let { snap ->
+            Row(
+                Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(6.dp).background(Color(snap.color), CircleShape))
+                BadgeText(stringResource(snap.badge), BarText)
+            }
+        }
+        if (hud.selection.isNotEmpty()) {
+            Box(Modifier.background(SelectionColor, BadgeShape).padding(horizontal = 7.dp, vertical = 3.dp)) {
+                BadgeText(stringResource(R.string.hud_selected, hud.selection.size), colors.secondary)
+            }
+        }
+        if (zoom != null) {
+            // '1 mm = <0.1 px'처럼 읽히지 않게 아주 작은 배율은 짧은 형식으로 적는다.
+            val format = if (wide && !zoom.startsWith('<')) R.string.hud_zoom_wide else R.string.hud_zoom
+            Box(Modifier.padding(horizontal = 7.dp, vertical = 3.dp)) {
+                BadgeText(stringResource(format, zoom), colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BadgeText(text: String, color: Color) =
+    Text(text, color = color, style = MaterialTheme.typography.labelMedium, softWrap = false, maxLines = 1)
+
+/**
+ * 단계와 선택 수가 바뀔 때만 읽는 보이지 않는 노드.
+ *
+ * 표시줄 버튼은 자식을 하나로 합쳐 읽으므로, 그 안에 두면 좌표가 변할 때마다 함께 읽힌다.
+ */
+@Composable
+private fun HudAnnouncement(hud: HudState) {
+    val count = hud.selection.size
+    var selected by remember { mutableStateOf(false) }
+    LaunchedEffect(count) { if (count > 0) selected = true }
+    val selection = when {
+        count > 0 -> stringResource(R.string.hud_selected, count)
+        selected -> stringResource(R.string.hud_deselected)
+        else -> null
+    }
+    val text = listOfNotNull(hud.guide?.let { stringResource(it) }, selection).joinToString(", ")
+    if (text.isEmpty()) return
+    Box(
+        Modifier.size(1.dp).semantics {
+            contentDescription = text
+            liveRegion = LiveRegionMode.Polite
+        },
+    )
 }
 
 /**

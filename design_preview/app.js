@@ -75,6 +75,7 @@ for(const [x,y] of holes){
 for(const d of [-1,1]){add(24*d,0,'Center');add(35*d,0,'Quadrant');for(const k of [-11,11])add(24*d,k,'Endpoint')}
 add(0,0,'Intersection',2);
 const colors={Endpoint:'#63ed99',Midpoint:'#48ddff',Center:'#ffab58',Quadrant:'#c19aff',Intersection:'#ffe16b',Grid:'#99baff'};
+const snapLabel={Endpoint:'끝점',Midpoint:'중간점',Center:'중심',Quadrant:'사분점',Intersection:'교차',Grid:'그리드',Perpendicular:'수직',Ortho:'직교',Polar:'극좌표'};
 const enabled=new Set(Object.keys(colors).slice(0,-1));
 let W,H,s,ox,oy,zoom=1,dx=0,dy=0,yaw=.55,pitch=.82,h=18,tab='Draw',tool='선',grid=true,point=null,snap=null,selected=-1,popup='',field=0;
 const values=['70','0','0,0','@0,0'], fields=['길이','각도','x,y','@dx,dy'],past=[],future=[];
@@ -133,7 +134,7 @@ function ui(){
  button(rail,'맞춤',fit);button(rail,'격자',()=>{grid=!grid;ui()},grid);
  if(!is3())button(rail,'입력',commandInput,inspector==='입력');
  $('tabs').replaceChildren();$('tools').replaceChildren();
- for(const t in tabs)button($('tabs'),t,()=>choose(t),tab===t,t);
+ for(const [t,label] of Object.entries({Draw:'그리기',Edit:'편집',Measure:'측정','3D':'3D'}))button($('tabs'),label,()=>choose(t),tab===t,label,t);
  for(const k of tabs[tab])button($('tools'),k,()=>choose(tab,k),tool===k,k);
  const current=$('tools').querySelector('.active');
  if(expanded&&current){const list=$('tools');list.scrollTop=current.offsetTop-list.offsetTop-(list.clientHeight-current.offsetHeight)/2}
@@ -252,8 +253,8 @@ function renderSheet(p,popup){
  for(const n of [1,5,10,25,50])button(chips,n+' mm',()=>{stepMm=n;point=snap=null;ui()},stepMm===n,String(n))
  }
  if(popup==='스냅')for(const type in colors){
- const d=row(type);d.firstChild.style.color=colors[type];
- button(d,type,()=>{enabled.has(type)?enabled.delete(type):enabled.add(type);snap=null;ui()},enabled.has(type),enabled.has(type)?'ON':'OFF')}
+ const d=row(snapLabel[type]);d.firstChild.style.color=colors[type];
+ button(d,snapLabel[type],()=>{enabled.has(type)?enabled.delete(type):enabled.add(type);snap=null;ui()},enabled.has(type),enabled.has(type)?'켜짐':'꺼짐')}
  if(popup==='파일'){
  row('Bracket_01.dxf · mm · 읽기 전용 샘플');
 
@@ -464,7 +465,7 @@ function drawing(){
  default:c.rect(x-6,y-6,12,12)}
  c.stroke();
  if(snap){const tx=Math.max(49,Math.min(W-49,x)),ty=y<42?y+34:y-34;
- c.fillStyle='#0b131d';c.fillRect(tx-48,ty-11,96,22);text(snap.type,tx,ty,col)}
+ c.fillStyle='#0b131d';c.fillRect(tx-48,ty-11,96,22);text(snapLabel[snap.type],tx,ty,col)}
  }
 }
 function model(){
@@ -506,14 +507,32 @@ function paint(){
  if(is3())model();else drawing();
  if(areaMode){drawArea();return}
  const [x,y]=point||[ox,oy];
- $('coords').innerHTML='<b>X</b> '+((x-ox)/s).toFixed(prefs.coordinateDecimals)+' <b>Y</b> '+((oy-y)/s).toFixed(prefs.coordinateDecimals)+' mm';
- if(!instructions())$('hint').innerHTML='<b>'+tool+'</b> '+(is3()?'드래그로 회전':fields[field]+' '+values[field]+[' mm','°',' mm',' mm'][field]);
- const prompt=instructions();
- if(prompt){
-  const message=tool+' · '+prompt;
-  if($('hint').textContent!==message)$('hint').textContent=message
+ if(!is3()){
+  const digits=prefs.coordinateDecimals;
+  $('hudX').textContent=((x-ox)/s).toFixed(digits);
+  $('hudY').textContent=((oy-y)/s).toFixed(digits);
+  $('hudSnap').hidden=!snap;
+  if(snap){
+   $('hudSnap').style.setProperty('--dot',colors[snap.type]);
+   $('hudSnap').textContent=snapLabel[snap.type]
+  }
+  const count=selected>=0?'1개 선택':'';
+  if($('hudCount').textContent!==count){
+   $('hudCount').hidden=!count;
+   $('hudCount').textContent=count;
+   $('selectionStatus').textContent=count||'선택 해제'
+  }
+  $('hudFactor').hidden=!drag;
+  if(drag)$('hudFactor').textContent='× '+drag.factor.toFixed(3);
+  $('hudScale').textContent=W<=550?s.toFixed(1)+' px/mm':'1 mm = '+s.toFixed(1)+' px';
+  $('coords').title=tool==='배율'&&base?'배율 입력':'치수 입력'
  }
- if(tool==='배율'&&base)$('coords').textContent='×  배율 입력';
+ const prompt=instructions();
+ const detail=drag?' · 배율 조절 중':prompt?' · '+prompt:is3()?' 드래그로 회전':' '+fields[field]+' '+values[field]+[' mm','°',' mm',' mm'][field];
+ if($('hint').textContent!==tool+detail){
+  const label=document.createElement('b');label.textContent=tool;
+  $('hint').replaceChildren(label,detail)
+ }
  if(!expanded&&W>490&&!small&&!is3()){const x=37,y=H-34;line([x,y],[x+28,y],'#ff737c',2);line([x,y],[x,y-28],'#60d599',2);text('X',x+38,y,'#ff737c');text('Y',x,y-38,'#60d599')}
 }
 function aim(x,y,pen=false){
@@ -764,7 +783,7 @@ function showSection(index){
   const guide=line('p','');guide.setAttribute('role','status');
   open.onclick=()=>guide.textContent='웹 시안 · Android에서 앱 정보 → 기본으로 열기를 확인하세요. 파일을 열 때 dodoCAD → 항상 항목이 보이면 선택하세요.';break}
  case 4:
-  line('p','dodoCAD v0.5.0');
+  line('p','dodoCAD V7 시안');
   line('p','열기 · DWG (R12~R2018+), DXF, dodoCAD JSON');
   line('p','저장 · dodoCAD JSON　내보내기 · DXF, PDF, STL');
   line('button','설정 초기화').onclick=()=>{
@@ -824,6 +843,24 @@ function lockEditing(active){
  $('notice').hidden=measure.hidden=true;
  pointers.clear()
 }
+// 캡처를 끝내면 이번 출력에만 쓰던 세 옵션도 함께 폐기한다.
+const quickOptions=[
+ ['orientation','용지 방향','pdfOrientation',['auto','landscape','portrait'],['A4 자동','가로','세로']],
+ ['borderMode','도면틀','pdfShowFrame',[true,false],['도면틀','무틀']],
+ ['ink','인쇄 색상','pdfColorMode',['color','monochrome'],['컬러','흑백']]
+];
+function updateQuick(){
+ for(const [id,name,key,values,labels] of quickOptions){
+  const chip=$(id),index=values.indexOf(areaMode.options[key]);
+  chip.textContent=labels[index];
+  chip.setAttribute('aria-label',name+', '+labels[index]);
+  chip.title='이번 출력만 · '+name+' 변경';
+  chip.onclick=()=>{
+   areaMode.options[key]=values[(index+1)%values.length];
+   updateQuick()
+  }
+ }
+}
 function startPdf(scope){
  popup='';sheet();
  if(scope==='selection'&&(selected<0||!items[selected]||!layer(selected).show)){notifyPdf('내보낼 객체를 먼저 선택하세요');return}
@@ -831,14 +868,15 @@ function startPdf(scope){
  const previous={tab,tool,selected,inspector,base,ghost,zoom,dx,dy};
  if(is3())choose('Draw');
  inspector='';base=ghost=point=snap=drag=null;tool='PDF 영역 지정';
- areaMode={previous};
+ const {pdfOrientation,pdfShowFrame,pdfColorMode}=prefs;
+ areaMode={previous,options:{pdfOrientation,pdfShowFrame,pdfColorMode}};
  history.pushState({pdfArea:true},'');
  lockEditing(true);resetArea();ui()
 }
 function resetArea(){
- areaMode={previous:areaMode.previous,done:false};
+ areaMode={previous:areaMode.previous,options:areaMode.options,done:false};
  $('captureInfo').textContent='PDF로 내보낼 영역을 드래그하거나 두 모서리를 탭하세요';
- $('saveArea').hidden=$('retryArea').hidden=true;
+ $('quick').hidden=$('saveArea').hidden=$('retryArea').hidden=true;
  $('notice').hidden=true;
  $('exitArea').focus({preventScroll:true});paint()
 }
@@ -877,9 +915,9 @@ function markArea(p){
  if(extent().some(n=>!Number.isFinite(n)||n<=1e-6)){
   resetArea();notifyPdf('영역이 너무 작습니다. 더 넓게 지정하세요');return
  }
- areaMode.done=true;
+ areaMode.done=true;updateQuick();
  $('captureInfo').textContent='선택 영역 '+dimensions();
- $('saveArea').hidden=$('retryArea').hidden=false;
+ $('quick').hidden=$('saveArea').hidden=$('retryArea').hidden=false;
  $('saveArea').focus({preventScroll:true});paint()
 }
 function drawArea(){
@@ -890,9 +928,21 @@ function drawArea(){
  c.save();c.fillStyle=c.strokeStyle='#50e4cf';
  if(end){
   const [u,v]=screen(...end);
-  c.globalAlpha=.12;c.fillRect(x,y,u-x,v-y);c.globalAlpha=1;
-  c.lineWidth=2;c.setLineDash([7,4]);c.strokeRect(x,y,u-x,v-y);
-  for(const a of [x,u])for(const b of [y,v])c.fillRect(a-3,b-3,6,6);
+  const left=Math.min(x,u),right=Math.max(x,u),top=Math.min(y,v),bottom=Math.max(y,v);
+  // 마스크만 화면에 자른다. 화면 밖 모서리를 가장자리로 옮기지 않는다.
+  const clipX=n=>Math.max(0,Math.min(W,n)),clipY=n=>Math.max(0,Math.min(H,n));
+  const l=clipX(left),r=clipX(right),t=clipY(top),b=clipY(bottom);
+  c.fillStyle='#05090d';c.globalAlpha=.42;
+  c.fillRect(0,0,W,t);c.fillRect(0,b,W,H-b);
+  c.fillRect(0,t,l,b-t);c.fillRect(r,t,W-r,b-t);
+  c.fillStyle='#50e4cf';c.globalAlpha=.08;c.fillRect(l,t,r-l,b-t);
+  c.globalAlpha=done?1:.78;c.lineWidth=2;c.setLineDash([7,4]);
+  c.strokeRect(left,top,right-left,bottom-top);
+  c.globalAlpha=1;
+  for(const a of [left,right])for(const y of [top,bottom]){
+   c.fillStyle='#50e4cf';c.fillRect(a-4,y-4,8,8);
+   if(done){c.fillStyle='#092126';c.fillRect(a-2,y-2,4,4)}
+  }
   if(!done){
    measure.textContent=dimensions();
    measure.style.left=Math.max(4,Math.min(W-measure.offsetWidth-4,u+12))+'px';
@@ -903,7 +953,7 @@ function drawArea(){
 }
 function openPdfFile(scope){
  if(scope==='region'&&!areaMode?.done){notifyPdf('PDF로 내보낼 영역을 먼저 지정하세요');return}
- $('fileSummary').textContent=pdfSummary(prefs,scope==='region'?'선택 영역 '+dimensions():pdfLabels.pdfScope[scope]);
+ $('fileSummary').textContent=pdfSummary(scope==='region'?areaMode.options:prefs,scope==='region'?'선택 영역 '+dimensions():pdfLabels.pdfScope[scope]);
  pdfFile.returnValue='';pdfFile.querySelector('form').reset();pdfFile.showModal()
 }
 $('exitArea').onclick=()=>finishArea(false);

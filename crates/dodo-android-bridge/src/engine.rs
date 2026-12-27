@@ -52,9 +52,16 @@ struct Worker {
     size: (u32, u32),
     surface_failed: bool,
     shared: Arc<Shared>,
+    /// 마지막으로 게시한 HUD와 레이어의 리비전. 아직 게시하지 않았으면 `None`이다.
+    published_hud_rev: Option<Published>,
+    published_layers_rev: Option<Published>,
 }
 
+/// (세션 번호, 리비전). 세션을 바꾸면 리비전이 같은 숫자로 다시 시작해도 다른 값이 된다.
+type Published = (u64, u64);
+
 /// UI 스레드와 공유하는 상태. JSON 조회는 큐를 기다리지 않고 최신 사본을 읽는다.
+#[derive(Default)]
 struct Shared {
     hud: Mutex<String>,
     layers: Mutex<String>,
@@ -85,12 +92,41 @@ fn invalid_handle() -> String {
 }
 
 impl Worker {
-    fn publish(&self) {
+    fn new(session: Session, factory: BackendFactory, shared: Arc<Shared>) -> Self {
+        Self {
+            session,
+            factory: Some(factory),
+            backend: None,
+            attached: None,
+            last_generation: 0,
+            size: (0, 0),
+            surface_failed: false,
+            shared,
+            published_hud_rev: None,
+            published_layers_rev: None,
+        }
+    }
+
+    /// 마지막 게시 이후 바뀐 것만 직렬화해 게시하고, (HUD, 레이어)를 새로 썼는지 돌려준다.
+    ///
+    /// 레이어 응답의 `revision`은 그 목록을 게시한 시점의 값이다. 목록이 그대로면 문자열도 그대로라
+    /// 화면이 다시 해석하지 않는다.
+    fn publish(&mut self) -> (bool, bool) {
         let s = &self.session;
-        let hud = success(s.revision(), s.hud(), s.warnings());
-        let layers = success(s.revision(), s.layers(), &[]);
-        *lock(&self.shared.hud) = hud;
-        *lock(&self.shared.layers) = layers;
+        let hud = Some((s.id(), s.revision()));
+        let layers = Some((s.id(), s.layers_revision()));
+        let changed = (hud != self.published_hud_rev, layers != self.published_layers_rev);
+        if changed.0 {
+            let text = success(s.revision(), s.hud(), s.warnings());
+            *lock(&self.shared.hud) = text;
+            self.published_hud_rev = hud;
+        }
+        if changed.1 {
+            let text = success(s.revision(), s.layers(), &[]);
+            *lock(&self.shared.layers) = text;
+            self.published_layers_rev = layers;
+        }
+        changed
     }
 
     fn surface_error(&mut self, message: String) {
@@ -167,6 +203,8 @@ fn run(mut worker: Worker, jobs: Receiver<Job>) {
         if catch_unwind(AssertUnwindSafe(|| job(&mut worker))).is_err() {
             let error = ApiError::new(ErrorCode::Internal, "내부 오류가 발생했습니다. 도면은 유지됩니다");
             let _ = worker.session.finish(Err(error));
+            // 리비전을 올리기 전에 멈췄을 수 있으므로 모두 다시 게시한다.
+            (worker.published_hud_rev, worker.published_layers_rev) = (None, None);
         }
         worker.publish();
     }
@@ -198,27 +236,13 @@ pub fn create(density: f32) -> i64 {
 }
 
 pub fn create_with(density: f32, factory: impl FnOnce() -> Box<dyn Backend> + Send + 'static) -> i64 {
-    let shared = Arc::new(Shared {
-        hud: Mutex::default(),
-        layers: Mutex::default(),
-        closed_generation: AtomicI64::new(0),
-        frame_queued: AtomicBool::new(false),
-    });
+    let shared = Arc::<Shared>::default();
     let (tx, rx) = channel();
     let factory: BackendFactory = Box::new(factory);
     let for_worker = shared.clone();
     let (ready, started) = sync_channel(1);
     let spawned = std::thread::Builder::new().name("dodo-render".into()).spawn(move || {
-        let worker = Worker {
-            session: Session::new(f64::from(density)),
-            factory: Some(factory),
-            backend: None,
-            attached: None,
-            last_generation: 0,
-            size: (0, 0),
-            surface_failed: false,
-            shared: for_worker,
-        };
+        let mut worker = Worker::new(Session::new(f64::from(density)), factory, for_worker);
         worker.publish();
         let _ = ready.send(());
         run(worker, rx);
@@ -333,4 +357,127 @@ pub fn hud_json(handle: i64) -> String {
 
 pub fn layers_json(handle: i64) -> String {
     get(handle).map_or_else(invalid_handle, |h| lock(&h.shared.layers).clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dodo_core::{Document, json_io};
+
+    struct Fixture {
+        w: Worker,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let factory: BackendFactory = Box::new(|| Box::new(WindowRenderer::default()));
+            let mut session = Session::new(2.0);
+            session.set_viewport(1600, 2400, 2.0);
+            let mut w = Worker::new(session, factory, Arc::default());
+            assert_eq!(w.publish(), (true, true), "처음에는 모두 게시한다");
+            Self { w }
+        }
+        /// 명령 하나를 실행한 뒤의 게시 결과.
+        fn after(&mut self, f: impl FnOnce(&mut Session) -> Result<(), ApiError>) -> (bool, bool) {
+            let result = f(&mut self.w.session);
+            let _ = self.w.session.finish(result);
+            self.w.publish()
+        }
+        fn touch(&mut self, action: &str, x: f64, scroll: f64, ns: i64) -> (bool, bool) {
+            let event = json!({"version": 1, "action": action, "changedId": -1, "timeNs": ns, "scrollY": scroll,
+                "pointers": [{"id": 0, "tool": "mouse", "xPx": x, "yPx": 900.0}]});
+            self.after(|s| s.touch_event(&TouchEvent::parse(&event.to_string())?))
+        }
+        fn hud(&self) -> Value {
+            lock(&self.w.shared.hud).parse().unwrap()
+        }
+        fn layers(&self) -> Value {
+            lock(&self.w.shared.layers).parse().unwrap()
+        }
+    }
+
+    #[test]
+    fn same_revision_is_not_serialized_again() {
+        let mut f = Fixture::new();
+        for _ in 0..5 {
+            assert_eq!(f.w.publish(), (false, false));
+            f.w.session.tick(1);
+            f.w.session.request_render();
+        }
+        assert_eq!(f.w.publish(), (false, false), "그리기 요청만으로는 게시하지 않는다");
+    }
+
+    #[test]
+    fn cursor_and_zoom_never_serialize_layers() {
+        let mut f = Fixture::new();
+        assert_eq!(f.after(|s| s.set_tool("line")), (true, false));
+        let before = lock(&f.w.shared.layers).clone();
+        let zoom = f.hud()["data"]["zoomPxPerMm"].as_f64().unwrap();
+        for i in 0..20 {
+            assert_eq!(f.touch("hover", 300.0 + f64::from(i) * 9.0, 0.0, i64::from(i)), (true, false));
+        }
+        assert_eq!(f.touch("scroll", 500.0, 2.0, 30), (true, false));
+        assert!(!f.hud()["data"]["cursor"].is_null() && f.hud()["data"]["zoomPxPerMm"].as_f64().unwrap() > zoom);
+        assert_eq!(*lock(&f.w.shared.layers), before, "문자열까지 그대로다");
+    }
+
+    #[test]
+    fn layer_changes_publish_the_new_list() {
+        let mut f = Fixture::new();
+        type Step = fn(&mut Session) -> Result<(), ApiError>;
+        let steps: [Step; 9] = [
+            |s| s.toggle_layer(2, "visible", false).map(drop),
+            |s| s.toggle_layer(2, "locked", true).map(drop),
+            |s| s.toggle_layer(3, "active", true).map(drop),
+            |s| s.add_layer("배관", "#C19AFF").map(drop),
+            |s| s.delete_layer(4).map(drop),
+            |s| s.undo(),
+            |s| s.redo(),
+            |s| s.import_document(&json_io::save(&Document::new("새")).unwrap()),
+            |s| s.import_dxf(&dodo_core::dxf_io::export(&dodo_core::sample::bracket()).unwrap().0),
+        ];
+        for (i, step) in steps.into_iter().enumerate() {
+            assert_eq!(f.after(step), (true, true), "단계 {i}");
+            assert_eq!(f.layers()["data"], f.w.session.layers());
+            assert_eq!(f.layers()["revision"], f.hud()["revision"], "게시한 시점의 리비전");
+        }
+        // 값이 그대로이거나 거부된 명령은 목록을 다시 만들지 않는다.
+        assert_eq!(f.after(|s| s.toggle_layer(1, "visible", true).map(drop)), (true, false));
+        assert_eq!(f.after(|s| s.toggle_layer(999, "visible", true).map(drop)), (true, false));
+        assert_eq!(f.after(|s| s.add_layer("", "#C19AFF").map(drop)), (true, false));
+        assert!(!f.hud()["data"]["lastError"].is_null(), "거부된 이유는 HUD로 게시한다");
+        // 형상만 되돌리는 실행 취소도 마찬가지다.
+        f.after(|s| s.set_tool("line"));
+        f.after(|s| s.submit_dimension("absolute", "0,0"));
+        f.after(|s| s.submit_dimension("absolute", "10,0"));
+        assert_eq!(f.after(Session::undo), (true, false));
+    }
+
+    /// 새 세션의 리비전이 이전 세션과 같은 숫자여도 두 캐시를 모두 버린다.
+    #[test]
+    fn replaced_session_with_equal_revisions_is_published() {
+        let mut f = Fixture::new();
+        let (revision, layers) = (f.w.session.revision(), f.w.session.layers_revision());
+        let mut next = Session::new(2.0);
+        next.set_viewport(800, 600, 2.0);
+        assert_eq!((next.revision(), next.layers_revision()), (revision, layers));
+        let zoom = f.hud()["data"]["zoomPxPerMm"].clone();
+        f.w.session = next;
+        assert_eq!(f.w.publish(), (true, true));
+        assert_ne!(f.hud()["data"]["zoomPxPerMm"], zoom);
+        assert_eq!(f.w.publish(), (false, false));
+    }
+
+    /// 경고와 햅틱처럼 문서 밖의 변화도 빠뜨리지 않는다.
+    #[test]
+    fn warnings_and_haptics_are_not_missed() {
+        let mut f = Fixture::new();
+        assert_eq!(f.after(|s| s.export_dxf().map(drop)), (true, false));
+        assert_eq!(f.hud()["warnings"].as_array().unwrap().len(), 1);
+        assert_eq!(f.after(|s| s.set_tool("circle")), (true, false));
+        assert_eq!(f.hud()["data"]["haptic"]["kind"], "tool");
+        f.w.surface_error("모의".into());
+        assert_eq!(f.w.publish(), (true, false));
+        assert_eq!(f.hud()["data"]["lastError"]["code"], "SURFACE_LOST");
+    }
 }

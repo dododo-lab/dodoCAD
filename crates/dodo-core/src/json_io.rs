@@ -42,7 +42,7 @@ pub fn save(doc: &Document) -> Result<Vec<u8>> {
         grid_step_mm: doc.grid_step_mm(),
         active_layer: doc.active_layer,
         next_id: doc.next_id,
-        layers: doc.layers.as_slice().into(),
+        layers: doc.layers().into(),
         entities: doc.entities().map(Cow::Borrowed).collect(),
     };
     serde_json::to_vec_pretty(&file).map_err(|e| CadError::Json(e.to_string()))

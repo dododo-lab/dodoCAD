@@ -240,3 +240,31 @@ main{position:relative}
 #options.pdf button[role=switch]{margin-top:4px}
 #options.pdf [role=switch]::after{flex:none}
 #settings.phone #options.pdf fieldset:first-of-type div{display:grid;grid-template-columns:1fr}
+
+/* V7 · 정밀 표시줄과 이번 출력 옵션 */
+.srOnly{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#coords{
+ width:max-content;max-width:calc(100% - 16px);flex-wrap:wrap;gap:4px 12px;
+ padding:6px 10px;background:#162630f5;color:#e8f6ff;border-color:#386063;
+ font-variant-numeric:tabular-nums
+}
+#coords:is(:hover,:focus-visible){border-color:var(--accent)}
+#coords:focus-visible{outline:2px solid #71ceff}
+.axes,.readouts{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px 8px}
+.readouts{font:600 12px system-ui;font-variant-numeric:tabular-nums}
+#hudSnap,#hudCount{background:#0f1a23;border-radius:7px;padding:3px 7px}
+#hudSnap::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--dot);margin-right:5px;vertical-align:2px}
+#hudCount{color:#71ceff;background:#203b50}
+#hudScale{color:#b8cedd}
+#capture{flex-wrap:wrap;justify-content:center}
+#quick button{padding-inline:10px;border:1px solid #416267;background:#102029;color:#d7f7f4;gap:8px}
+#quick button::after{content:"";width:6px;height:6px;border:solid var(--accent);border-width:0 2px 2px 0;transform:rotate(-45deg)}
+#quick button:hover{background:#25474d}
+@container canvas (max-width:550px){
+ #coords{flex-direction:column;min-width:min(250px,calc(100% - 16px))}
+ #quick button{padding-inline:8px}
+}
+@container canvas (max-width:460px){
+ .expanded #rail{bottom:auto;top:8px}
+ .expanded #coords{left:50%;transform:translateX(-50%);max-width:calc(100% - 16px)}
+}
