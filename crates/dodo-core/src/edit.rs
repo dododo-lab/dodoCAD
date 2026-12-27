@@ -1,0 +1,655 @@
+//! 편집 명령. 모든 명령은 결과를 먼저 계산·검증한 뒤 한 번에 커밋하므로 실패 시 문서가 그대로다.
+
+use crate::document::{Layer, LineType, layers, parse_hex};
+use crate::geom::{EPS, Seg, Similarity, cross, norm_angle, path_area};
+use crate::history::{Change, History};
+use crate::{CadError, Document, Entity, EntityId, Geometry, LayerId, PolyVertex, Result, Vec2};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// `layer`가 없으면 활성 레이어에 그린다.
+    Draw {
+        layer: Option<LayerId>,
+        geometry: Vec<Geometry>,
+    },
+    Replace {
+        id: EntityId,
+        geometry: Geometry,
+    },
+    Move {
+        ids: Vec<EntityId>,
+        delta: Vec2,
+    },
+    Copy {
+        ids: Vec<EntityId>,
+        delta: Vec2,
+    },
+    /// 각도는 라디안, 반시계 양수.
+    Rotate {
+        ids: Vec<EntityId>,
+        center: Vec2,
+        angle: f64,
+    },
+    Scale {
+        ids: Vec<EntityId>,
+        center: Vec2,
+        factor: f64,
+    },
+    Mirror {
+        ids: Vec<EntityId>,
+        a: Vec2,
+        b: Vec2,
+        keep_original: bool,
+    },
+    /// `side`가 있는 쪽으로 거리만큼 평행한 사본을 만든다.
+    Offset {
+        id: EntityId,
+        distance: f64,
+        side: Vec2,
+    },
+    /// 다른 형상과의 교차점 사이에서 `pick`이 속한 구간을 제거한다.
+    Trim {
+        id: EntityId,
+        pick: Vec2,
+    },
+    /// 두 직선(또는 같은 폴리선의 이웃한 두 변)을 호로 잇는다. `pick` 쪽이 남는다.
+    Fillet {
+        first: EntityId,
+        pick_first: Vec2,
+        second: EntityId,
+        pick_second: Vec2,
+        radius: f64,
+    },
+    Delete {
+        ids: Vec<EntityId>,
+    },
+    SetLayerVisible {
+        layer: LayerId,
+        visible: bool,
+    },
+    SetLayerLocked {
+        layer: LayerId,
+        locked: bool,
+    },
+    SetActiveLayer {
+        layer: LayerId,
+    },
+    /// 표시·잠금 해제 상태의 레이어를 목록 끝에 더하고 활성화한다.
+    AddLayer {
+        name: String,
+        color: [u8; 3],
+    },
+    /// 레이어를 지우고 소속 형상을 남은 레이어로 옮긴다. 마지막 레이어는 지울 수 없다.
+    DeleteLayer {
+        layer: LayerId,
+    },
+    SetHeight {
+        mm: f64,
+    },
+}
+
+/// 문서·이력·선택을 묶은 편집 세션.
+#[derive(Debug, Clone, Default)]
+pub struct Editor {
+    doc: Document,
+    history: History,
+    selection: Vec<EntityId>,
+}
+
+impl Editor {
+    pub fn new(doc: Document) -> Self {
+        Self { doc, history: History::default(), selection: vec![] }
+    }
+    pub fn doc(&self) -> &Document {
+        &self.doc
+    }
+    /// 이력 대상이 아닌 시점만 바꾼다.
+    pub fn camera_mut(&mut self) -> &mut crate::Camera2D {
+        &mut self.doc.camera
+    }
+    /// 그리드 간격은 보기 설정이라 이력에 남기지 않는다. 달라졌으면 참.
+    pub fn set_grid_step(&mut self, mm: f64) -> Result<bool> {
+        self.doc.set_grid_step(mm)
+    }
+    /// 새 레이어의 ID를 돌려준다. 색은 `#RRGGBB`.
+    pub fn add_layer(&mut self, name: &str, color_hex: &str) -> Result<LayerId> {
+        let color = parse_hex(color_hex).ok_or_else(|| CadError::geometry("색상은 #RRGGBB 형식이어야 합니다"))?;
+        self.execute(Command::AddLayer { name: name.into(), color })?;
+        Ok(self.doc.layers.last().expect("바로 위에서 더했다").id)
+    }
+    pub fn delete_layer(&mut self, layer: LayerId) -> Result<()> {
+        self.execute(Command::DeleteLayer { layer }).map(|_| ())
+    }
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+    pub fn selection(&self) -> &[EntityId] {
+        &self.selection
+    }
+    /// 존재하고 편집 가능한 엔티티만 남겨 선택한다.
+    pub fn select(&mut self, ids: impl IntoIterator<Item = EntityId>) {
+        self.selection = ids.into_iter().collect();
+        self.prune_selection();
+    }
+    pub fn toggle_selected(&mut self, id: EntityId) {
+        if let Some(i) = self.selection.iter().position(|&s| s == id) {
+            self.selection.remove(i);
+        } else {
+            self.selection.push(id);
+            self.prune_selection();
+        }
+    }
+    fn prune_selection(&mut self) {
+        let doc = &self.doc;
+        self.selection.retain(|&id| doc.entity(id).is_some_and(|e| doc.is_editable(e)));
+        self.selection.sort_unstable();
+        self.selection.dedup();
+    }
+    pub fn undo(&mut self) -> bool {
+        let done = self.history.undo(&mut self.doc);
+        self.prune_selection();
+        done
+    }
+    pub fn redo(&mut self) -> bool {
+        let done = self.history.redo(&mut self.doc);
+        self.prune_selection();
+        done
+    }
+
+    /// 슬라이더처럼 연속된 높이 변경을 직전 높이 이력에 합친다.
+    pub fn drag_height(&mut self, mm: f64) -> Result<()> {
+        check_height(mm)?;
+        if !self.history.merge_height(&mut self.doc, mm) {
+            self.execute(Command::SetHeight { mm })?;
+        }
+        Ok(())
+    }
+
+    /// 명령을 원자적으로 실행하고 새로 만들었거나 바꾼 엔티티 ID를 반환한다.
+    pub fn execute(&mut self, command: Command) -> Result<Vec<EntityId>> {
+        let mut plan = Plan { doc: &self.doc, next_id: self.doc.next_id, changes: vec![] };
+        plan.build(command)?;
+        let Plan { next_id, changes, .. } = plan;
+        for c in &changes {
+            if let Change::Entity { after: Some(e), .. } = c {
+                e.geometry.validate()?;
+            }
+        }
+        let touched = changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::Entity { after: Some(e), .. } => Some(e.id),
+                _ => None,
+            })
+            .collect();
+        self.doc.next_id = next_id;
+        self.history.commit(&mut self.doc, changes);
+        self.prune_selection();
+        Ok(touched)
+    }
+}
+
+fn check_height(mm: f64) -> Result<()> {
+    if mm.is_finite() && mm > 0.0 && mm <= 1e6 {
+        Ok(())
+    } else {
+        Err(CadError::geometry("높이는 양수여야 합니다"))
+    }
+}
+
+struct Plan<'a> {
+    doc: &'a Document,
+    next_id: EntityId,
+    changes: Vec<Change>,
+}
+
+impl Plan<'_> {
+    fn editable(&self, id: EntityId) -> Result<&Entity> {
+        let e = self.doc.entity(id).ok_or_else(|| CadError::NotFound(format!("형상 {id}을(를) 찾을 수 없습니다")))?;
+        self.open_layer(e.layer)?;
+        Ok(e)
+    }
+    fn layer(&self, id: LayerId) -> Result<&Layer> {
+        self.doc.layer(id).ok_or_else(|| CadError::NotFound(format!("레이어 {id}을(를) 찾을 수 없습니다")))
+    }
+    fn open_layer(&self, id: LayerId) -> Result<()> {
+        let l = self.layer(id)?;
+        if l.locked {
+            return Err(CadError::LayerLocked(l.name.clone()));
+        }
+        if !l.visible {
+            return Err(CadError::NotFound(format!("숨긴 레이어입니다: {}", l.name)));
+        }
+        Ok(())
+    }
+    fn create(&mut self, layer: LayerId, construction: bool, geometry: Geometry) {
+        let after = Entity { id: self.next_id, layer, construction, geometry };
+        self.next_id += 1;
+        self.changes.push(Change::Entity { before: None, after: Some(after) });
+    }
+    fn replace(&mut self, before: Entity, geometry: Geometry) {
+        let after = Entity { geometry, ..before.clone() };
+        self.changes.push(Change::Entity { before: Some(before), after: Some(after) });
+    }
+    fn transform(&mut self, mut ids: Vec<EntityId>, m: Similarity, copy: bool) -> Result<()> {
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Err(CadError::NotFound("선택한 형상이 없습니다".into()));
+        }
+        for id in ids {
+            let e = self.editable(id)?.clone();
+            let g = e.geometry.transform(&m);
+            if copy {
+                self.create(e.layer, e.construction, g);
+            } else {
+                self.replace(e, g);
+            }
+        }
+        Ok(())
+    }
+
+    fn set_layer(&mut self, id: LayerId, edit: impl FnOnce(&mut Layer)) -> Result<()> {
+        let before = self.layer(id)?.clone();
+        let mut after = before.clone();
+        edit(&mut after);
+        if before != after {
+            self.changes.push(Change::Layer { before, after });
+        }
+        Ok(())
+    }
+
+    fn activate(&mut self, layer: LayerId) {
+        let before = self.doc.active_layer;
+        if before != Some(layer) {
+            self.changes.push(Change::ActiveLayer { before, after: Some(layer) });
+        }
+    }
+
+    fn add_layer(&mut self, name: &str, color: [u8; 3]) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) || name.chars().count() > 255 {
+            return Err(CadError::geometry("레이어 이름은 줄바꿈 없는 1~255자여야 합니다"));
+        }
+        // DXF는 레이어 이름의 대소문자를 구분하지 않는다.
+        if self.doc.layers.iter().any(|l| l.name.trim().to_lowercase() == name.to_lowercase()) {
+            return Err(CadError::geometry(format!("같은 이름의 레이어가 있습니다: {name}")));
+        }
+        let max = self.doc.layers.iter().map(|l| l.id).max().unwrap_or(0);
+        let id = if max < i64::MAX as u64 {
+            max + 1
+        } else {
+            (1..).find(|&id| self.doc.layer(id).is_none()).expect("레이어 수는 유한하다")
+        };
+        let layer = Layer {
+            id,
+            name: name.into(),
+            color,
+            visible: true,
+            locked: false,
+            line_type: LineType::Continuous,
+            extrudable: true,
+        };
+        self.changes.push(Change::AddLayer { index: self.doc.layers.len(), layer });
+        self.activate(id);
+        Ok(())
+    }
+
+    fn delete_layer(&mut self, id: LayerId) -> Result<()> {
+        let layer = self.layer(id)?.clone();
+        let rest = || self.doc.layers.iter().map(|l| l.id).filter(|&l| l != id);
+        let active = self.doc.active_layer;
+        let target = rest()
+            .find(|&l| Some(l) == active)
+            .or_else(|| rest().find(|&l| l == layers::OUTLINE))
+            .or_else(|| rest().next())
+            .ok_or_else(|| CadError::geometry("마지막 레이어는 삭제할 수 없습니다"))?;
+        for e in self.doc.entities().filter(|e| e.layer == id) {
+            let after = Entity { layer: target, ..e.clone() };
+            self.changes.push(Change::Entity { before: Some(e.clone()), after: Some(after) });
+        }
+        if active == Some(id) {
+            self.activate(target);
+        }
+        let index = self.doc.layers.iter().position(|l| l.id == id).expect("위에서 찾았다");
+        self.changes.push(Change::RemoveLayer { index, layer });
+        Ok(())
+    }
+
+    fn build(&mut self, command: Command) -> Result<()> {
+        match command {
+            Command::Draw { layer, geometry } => {
+                let layer = layer
+                    .or(self.doc.active_layer)
+                    .ok_or_else(|| CadError::NotFound("활성 레이어가 없습니다".into()))?;
+                self.open_layer(layer)?;
+                for g in geometry {
+                    self.create(layer, false, g);
+                }
+            }
+            Command::Replace { id, geometry } => {
+                let e = self.editable(id)?.clone();
+                self.replace(e, geometry);
+            }
+            Command::Move { ids, delta } => self.transform(ids, Similarity::translation(delta), false)?,
+            Command::Copy { ids, delta } => self.transform(ids, Similarity::translation(delta), true)?,
+            Command::Rotate { ids, center, angle } => {
+                self.transform(ids, Similarity::rotation(center, angle), false)?
+            }
+            Command::Scale { ids, center, factor } => {
+                if !(factor.is_finite() && factor > 0.0) {
+                    return Err(CadError::geometry("배율은 양수여야 합니다"));
+                }
+                self.transform(ids, Similarity::scale(center, factor), false)?
+            }
+            Command::Mirror { ids, a, b, keep_original } => {
+                let m = Similarity::mirror(a, b).ok_or_else(|| CadError::geometry("대칭축의 두 점이 같습니다"))?;
+                self.transform(ids, m, keep_original)?
+            }
+            Command::Offset { id, distance, side } => {
+                let e = self.editable(id)?.clone();
+                let g = offset(&e.geometry, distance, side)?;
+                self.create(e.layer, e.construction, g);
+            }
+            Command::Trim { id, pick } => {
+                let e = self.editable(id)?.clone();
+                let mut rest = trim(self.doc, &e, pick)?.into_iter();
+                match rest.next() {
+                    Some(first) => self.replace(e.clone(), first),
+                    None => self.changes.push(Change::Entity { before: Some(e.clone()), after: None }),
+                }
+                for g in rest {
+                    self.create(e.layer, e.construction, g);
+                }
+            }
+            Command::Fillet { first, pick_first, second, pick_second, radius } => {
+                if !(radius.is_finite() && radius > EPS) {
+                    return Err(CadError::geometry("모깎기 반경은 양수여야 합니다"));
+                }
+                let a = self.editable(first)?.clone();
+                if first == second {
+                    let g = fillet_corner(&a.geometry, pick_first, pick_second, radius)?;
+                    self.replace(a, g);
+                } else {
+                    let b = self.editable(second)?.clone();
+                    let [ga, gb, arc] = fillet_lines(&a.geometry, pick_first, &b.geometry, pick_second, radius)?;
+                    self.create(a.layer, a.construction, arc);
+                    self.replace(a, ga);
+                    self.replace(b, gb);
+                }
+            }
+            Command::Delete { mut ids } => {
+                ids.sort_unstable();
+                ids.dedup();
+                if ids.is_empty() {
+                    return Err(CadError::NotFound("삭제할 형상이 없습니다".into()));
+                }
+                for id in ids {
+                    let before = Some(self.editable(id)?.clone());
+                    self.changes.push(Change::Entity { before, after: None });
+                }
+            }
+            Command::SetLayerVisible { layer, visible } => self.set_layer(layer, |l| l.visible = visible)?,
+            Command::SetLayerLocked { layer, locked } => self.set_layer(layer, |l| l.locked = locked)?,
+            Command::SetActiveLayer { layer } => {
+                self.layer(layer)?;
+                self.activate(layer);
+            }
+            Command::AddLayer { name, color } => self.add_layer(&name, color)?,
+            Command::DeleteLayer { layer } => self.delete_layer(layer)?,
+            Command::SetHeight { mm } => {
+                check_height(mm)?;
+                let before = self.doc.height_mm;
+                if before != mm {
+                    self.changes.push(Change::Height { before, after: mm });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn nearest_segment(segs: &[Seg], p: Vec2) -> Option<(usize, f64)> {
+    segs.iter()
+        .enumerate()
+        .map(|(i, s)| (i, s.distance(p)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| (i, segs[i].closest_param(p)))
+}
+
+/// 시작점과 끝점만 바꾼 같은 지지선 위의 조각. 방향이 뒤집히면 `None`.
+fn respan(seg: &Seg, from: Vec2, to: Vec2) -> Option<Seg> {
+    match *seg {
+        Seg::Line { a, b } => ((to - from).dot(b - a) > 0.0 && from.distance(to) > EPS).then(|| Seg::line(from, to)),
+        Seg::Arc { center, radius, sweep, .. } => {
+            let start = (from - center).to_angle();
+            let sign = sweep.signum();
+            let next = norm_angle(((to - center).to_angle() - start) * sign);
+            let ok = next * radius > EPS && (next - sweep.abs()).abs() < std::f64::consts::PI;
+            ok.then_some(Seg::Arc { center, radius, start, sweep: next * sign })
+        }
+    }
+}
+
+/// `side`가 있는 쪽으로 평행한 형상을 계산한다.
+pub fn offset(g: &Geometry, distance: f64, side: Vec2) -> Result<Geometry> {
+    if !(distance.is_finite() && distance > EPS) {
+        return Err(CadError::geometry("옵셋 거리는 양수여야 합니다"));
+    }
+    if g.is_annotation() {
+        return Err(CadError::geometry("치수와 문자는 옵셋할 수 없습니다"));
+    }
+    let gone = || CadError::geometry("옵셋 거리가 너무 커서 형상이 사라집니다");
+    let segs = g.segments();
+    let (i, t) = nearest_segment(&segs, side).ok_or_else(gone)?;
+    let s = &segs[i];
+    let to_left = if g.is_closed() {
+        // 꼭짓점 근처에서도 안팎이 흔들리지 않도록 포함 관계로 판정한다.
+        let mut ring = vec![];
+        segs.iter().for_each(|s| s.flatten_into(1e-3, &mut ring));
+        crate::extrude::point_in_ring(&ring, side) == (path_area(&segs) > 0.0)
+    } else {
+        cross(s.tangent_at(t), side - s.point_at(t)) >= 0.0
+    };
+    let d = if to_left { distance } else { -distance };
+
+    if let Geometry::Rectangle { center, width, height, rotation } = *g {
+        // 변은 반시계 순서이므로 왼쪽(+)이 안쪽이다.
+        let (w, h) = (width - 2.0 * d, height - 2.0 * d);
+        return if w > EPS && h > EPS {
+            Ok(Geometry::Rectangle { center, width: w, height: h, rotation })
+        } else {
+            Err(gone())
+        };
+    }
+    let moved: Vec<Seg> = segs.iter().map(|s| s.offset_left(d).ok_or_else(gone)).collect::<Result<_>>()?;
+    if moved.len() == 1 {
+        return Ok(Geometry::from_seg(&moved[0]));
+    }
+    let closed = g.is_closed();
+    let n = moved.len();
+    let joints = if closed { n } else { n - 1 };
+    let mut starts: Vec<Vec2> = moved.iter().map(Seg::start).collect();
+    let mut ends: Vec<Vec2> = moved.iter().map(Seg::end).collect();
+    for i in 0..joints {
+        let j = (i + 1) % n;
+        let mid = (ends[i] + starts[j]) * 0.5;
+        let joint = if ends[i].distance(starts[j]) < 1e-6 {
+            mid
+        } else {
+            moved[i]
+                .support_intersect(&moved[j])
+                .into_iter()
+                .min_by(|a, b| a.distance(mid).total_cmp(&b.distance(mid)))
+                .ok_or_else(gone)?
+        };
+        ends[i] = joint;
+        starts[j] = joint;
+    }
+    let result: Vec<Seg> =
+        (0..n).map(|i| respan(&moved[i], starts[i], ends[i]).ok_or_else(gone)).collect::<Result<_>>()?;
+    for i in 0..n {
+        for j in i + 1..n {
+            let adjacent = j == i + 1 || (closed && i == 0 && j == n - 1);
+            let shared =
+                |p: &Vec2| adjacent && [starts[i], ends[i], starts[j], ends[j]].iter().any(|q| q.distance(*p) < 1e-6);
+            if result[i].intersect(&result[j]).iter().any(|p| !shared(p)) {
+                return Err(gone());
+            }
+        }
+    }
+    Ok(Geometry::from_path(&result, closed))
+}
+
+/// 경로 매개변수(조각 번호 + 조각 내 비율) 구간을 잘라 낸다. `u1`은 닫힌 경로에서 n을 넘을 수 있다.
+fn extract(segs: &[Seg], u0: f64, u1: f64) -> Vec<Seg> {
+    let n = segs.len();
+    let mut out: Vec<Seg> = vec![];
+    let mut i = u0.floor() as usize;
+    while (i as f64) < u1 {
+        let (t0, t1) = ((u0 - i as f64).max(0.0), (u1 - i as f64).min(1.0));
+        let piece = segs[i % n].sub(t0, t1);
+        if piece.length() > EPS {
+            // 원의 이음매(0°)를 지나는 구간은 하나의 호로 합친다.
+            match (out.last_mut(), piece) {
+                (Some(Seg::Arc { sweep, .. }), Seg::Arc { sweep: more, .. }) if n == 1 => *sweep += more,
+                _ => out.push(piece),
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn trim(doc: &Document, target: &Entity, pick: Vec2) -> Result<Vec<Geometry>> {
+    let g = &target.geometry;
+    if g.is_annotation() {
+        return Err(CadError::geometry("치수와 문자는 자를 수 없습니다"));
+    }
+    let segs = g.segments();
+    let n = segs.len() as f64;
+    let mut cuts: Vec<f64> = vec![];
+    for other in doc.query(g.bbox().inflate(EPS)) {
+        if other.id == target.id || other.geometry.is_annotation() || !doc.is_visible(other) {
+            continue;
+        }
+        for o in other.geometry.segments() {
+            for (i, s) in segs.iter().enumerate() {
+                cuts.extend(s.intersect(&o).into_iter().map(|p| i as f64 + s.closest_param(p)));
+            }
+        }
+    }
+    let scale = g.segments().iter().map(Seg::length).fold(f64::INFINITY, f64::min).max(EPS);
+    let tol = (10.0 * EPS / scale).min(1e-3);
+    let closed = g.is_closed();
+    if closed {
+        for c in &mut cuts {
+            *c = c.rem_euclid(n);
+        }
+    } else {
+        cuts.retain(|&c| c > tol && c < n - tol);
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b).abs() < tol);
+    if closed && cuts.len() > 1 && cuts[0] + n - cuts[cuts.len() - 1] < tol {
+        cuts.pop();
+    }
+    if cuts.len() < if closed { 2 } else { 1 } {
+        return Err(CadError::geometry("자를 경계가 되는 교차점이 없습니다"));
+    }
+    let (i, t) = nearest_segment(&segs, pick).expect("검증된 형상은 조각을 하나 이상 가진다");
+    let u = i as f64 + t;
+    let below = cuts.iter().copied().rfind(|&c| c <= u);
+    let above = cuts.iter().copied().find(|&c| c > u);
+    let spans = if closed {
+        let lo = below.unwrap_or(cuts[cuts.len() - 1] - n);
+        let hi = above.unwrap_or(cuts[0] + n);
+        let from = hi.rem_euclid(n);
+        vec![(from, from + n - (hi - lo))]
+    } else {
+        [below.map(|c| (0.0, c)), above.map(|c| (c, n))].into_iter().flatten().collect()
+    };
+    Ok(spans
+        .into_iter()
+        .map(|(a, b)| extract(&segs, a, b))
+        .filter(|p| !p.is_empty())
+        .map(|p| if p.len() == 1 { Geometry::from_seg(&p[0]) } else { Geometry::from_path(&p, false) })
+        .collect())
+}
+
+/// 꼭짓점 `p`에서 단위 방향 `d1`, `d2`로 뻗은 두 변의 모깎기: (접선 길이, 접점1→접점2 호).
+fn fillet_arc(p: Vec2, d1: Vec2, d2: Vec2, radius: f64) -> Result<(f64, Seg)> {
+    let half = d1.angle_to(d2).abs() * 0.5;
+    if !(1e-6..=std::f64::consts::FRAC_PI_2 - 1e-6).contains(&half) {
+        return Err(CadError::geometry("평행한 변은 모깎기할 수 없습니다"));
+    }
+    let tangent = radius / half.tan();
+    let center = p + (d1 + d2).normalize() * (radius / half.sin());
+    let start = (p + d1 * tangent - center).to_angle();
+    let end = (p + d2 * tangent - center).to_angle();
+    let mut sweep = norm_angle(end - start);
+    if sweep > std::f64::consts::PI {
+        sweep -= std::f64::consts::TAU;
+    }
+    Ok((tangent, Seg::Arc { center, radius, start, sweep }))
+}
+
+const FILLET_TOO_BIG: &str = "모깎기 반경이 변보다 큽니다";
+
+fn fillet_lines(ga: &Geometry, pick_a: Vec2, gb: &Geometry, pick_b: Vec2, radius: f64) -> Result<[Geometry; 3]> {
+    let (&Geometry::Line { a: a0, b: a1 }, &Geometry::Line { a: b0, b: b1 }) = (ga, gb) else {
+        return Err(CadError::geometry("모깎기는 두 직선 또는 한 폴리선의 이웃한 두 직선 변에 적용할 수 있습니다"));
+    };
+    let p = *Seg::line(a0, a1)
+        .support_intersect(&Seg::line(b0, b1))
+        .first()
+        .ok_or_else(|| CadError::geometry("평행한 변은 모깎기할 수 없습니다"))?;
+    let toward = |a: Vec2, b: Vec2, pick: Vec2| {
+        let d = (b - a).normalize();
+        if (pick - p).dot(d) >= 0.0 { d } else { -d }
+    };
+    let (da, db) = (toward(a0, a1, pick_a), toward(b0, b1, pick_b));
+    let (t, arc) = fillet_arc(p, da, db, radius)?;
+    let cut = |a: Vec2, b: Vec2, d: Vec2| {
+        let far_is_b = (b - p).dot(d) >= (a - p).dot(d);
+        let far = if far_is_b { b } else { a };
+        if (far - p).dot(d) <= t + EPS {
+            return Err(CadError::geometry(FILLET_TOO_BIG));
+        }
+        let near = p + d * t;
+        Ok(if far_is_b { Geometry::Line { a: near, b } } else { Geometry::Line { a, b: near } })
+    };
+    Ok([cut(a0, a1, da)?, cut(b0, b1, db)?, Geometry::from_seg(&arc)])
+}
+
+fn fillet_corner(g: &Geometry, pick_a: Vec2, pick_b: Vec2, radius: f64) -> Result<Geometry> {
+    let closed = g.is_closed();
+    if !matches!(g, Geometry::Polyline { .. } | Geometry::Rectangle { .. }) {
+        return Err(CadError::geometry("서로 다른 두 변을 선택하세요"));
+    }
+    let segs = g.segments();
+    let n = segs.len();
+    let find = |p| nearest_segment(&segs, p).map(|(i, _)| i).unwrap_or(0);
+    let (i, j) = (find(pick_a), find(pick_b));
+    let (i, j) = if (i + 1) % n == j && (closed || j != 0) {
+        (i, j)
+    } else if (j + 1) % n == i && (closed || i != 0) {
+        (j, i)
+    } else {
+        return Err(CadError::geometry("이웃한 두 변을 선택하세요"));
+    };
+    let (Seg::Line { a, b: p }, Seg::Line { b, .. }) = (segs[i], segs[j]) else {
+        return Err(CadError::geometry("직선 변만 모깎기할 수 있습니다"));
+    };
+    let (t, arc) = fillet_arc(p, (a - p).normalize(), (b - p).normalize(), radius)?;
+    if t + EPS >= a.distance(p) || t + EPS >= b.distance(p) {
+        return Err(CadError::geometry(FILLET_TOO_BIG));
+    }
+    let mut vertices: Vec<PolyVertex> = match Geometry::from_path(&segs, closed) {
+        Geometry::Polyline { vertices, .. } => vertices,
+        _ => unreachable!("from_path는 항상 폴리선을 만든다"),
+    };
+    vertices[j] = PolyVertex { point: arc.end(), bulge: 0.0 };
+    vertices.insert(j, PolyVertex { point: arc.start(), bulge: arc.bulge() });
+    Ok(Geometry::Polyline { vertices, closed })
+}

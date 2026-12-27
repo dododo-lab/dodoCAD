@@ -1,0 +1,563 @@
+{
+  "format": "dodocad",
+  "version": 1,
+  "unit": "mm",
+  "name": "Bracket_01",
+  "camera": {
+    "center": [
+      -3.0,
+      1.0
+    ],
+    "pxPerMm": 7.0
+  },
+  "heightMm": 18.0,
+  "activeLayer": 1,
+  "nextId": 25,
+  "layers": [
+    {
+      "id": 1,
+      "name": "외곽",
+      "color": [
+        220,
+        234,
+        250
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": true
+    },
+    {
+      "id": 2,
+      "name": "볼트 홀",
+      "color": [
+        113,
+        206,
+        255
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": true
+    },
+    {
+      "id": 3,
+      "name": "중심선",
+      "color": [
+        241,
+        185,
+        113
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "center",
+      "extrudable": false
+    },
+    {
+      "id": 4,
+      "name": "치수",
+      "color": [
+        80,
+        228,
+        207
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": false
+    },
+    {
+      "id": 5,
+      "name": "숨은선",
+      "color": [
+        172,
+        187,
+        208
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "hidden",
+      "extrudable": false
+    },
+    {
+      "id": 6,
+      "name": "보조선",
+      "color": [
+        193,
+        154,
+        255
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": false
+    },
+    {
+      "id": 7,
+      "name": "해치",
+      "color": [
+        235,
+        150,
+        207
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": false
+    },
+    {
+      "id": 8,
+      "name": "주석",
+      "color": [
+        255,
+        242,
+        140
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": false
+    }
+  ],
+  "entities": [
+    {
+      "id": 1,
+      "layer": 1,
+      "geometry": {
+        "type": "polyline",
+        "vertices": [
+          {
+            "point": [
+              -68.0,
+              -45.0
+            ],
+            "bulge": 0.0
+          },
+          {
+            "point": [
+              68.0,
+              -45.0
+            ],
+            "bulge": 0.0
+          },
+          {
+            "point": [
+              80.0,
+              -33.0
+            ],
+            "bulge": 0.0
+          },
+          {
+            "point": [
+              80.0,
+              33.0
+            ],
+            "bulge": 0.0
+          },
+          {
+            "point": [
+              68.0,
+              45.0
+            ],
+            "bulge": 0.0
+          },
+          {
+            "point": [
+              -68.0,
+              45.0
+            ],
+            "bulge": 0.0
+          },
+          {
+            "point": [
+              -80.0,
+              33.0
+            ],
+            "bulge": 0.0
+          },
+          {
+            "point": [
+              -80.0,
+              -33.0
+            ],
+            "bulge": 0.0
+          }
+        ],
+        "closed": true
+      }
+    },
+    {
+      "id": 2,
+      "layer": 1,
+      "geometry": {
+        "type": "polyline",
+        "vertices": [
+          {
+            "point": [
+              -24.0,
+              -11.0
+            ],
+            "bulge": 0.0
+          },
+          {
+            "point": [
+              24.0,
+              -11.0
+            ],
+            "bulge": 1.0
+          },
+          {
+            "point": [
+              24.0,
+              11.0
+            ],
+            "bulge": 0.0
+          },
+          {
+            "point": [
+              -24.0,
+              11.0
+            ],
+            "bulge": 1.0
+          }
+        ],
+        "closed": true
+      }
+    },
+    {
+      "id": 3,
+      "layer": 2,
+      "geometry": {
+        "type": "circle",
+        "center": [
+          -60.0,
+          -25.0
+        ],
+        "radius": 7.0
+      }
+    },
+    {
+      "id": 4,
+      "layer": 2,
+      "construction": true,
+      "geometry": {
+        "type": "circle",
+        "center": [
+          -60.0,
+          -25.0
+        ],
+        "radius": 11.0
+      }
+    },
+    {
+      "id": 5,
+      "layer": 2,
+      "geometry": {
+        "type": "circle",
+        "center": [
+          60.0,
+          -25.0
+        ],
+        "radius": 7.0
+      }
+    },
+    {
+      "id": 6,
+      "layer": 2,
+      "construction": true,
+      "geometry": {
+        "type": "circle",
+        "center": [
+          60.0,
+          -25.0
+        ],
+        "radius": 11.0
+      }
+    },
+    {
+      "id": 7,
+      "layer": 2,
+      "geometry": {
+        "type": "circle",
+        "center": [
+          60.0,
+          25.0
+        ],
+        "radius": 7.0
+      }
+    },
+    {
+      "id": 8,
+      "layer": 2,
+      "construction": true,
+      "geometry": {
+        "type": "circle",
+        "center": [
+          60.0,
+          25.0
+        ],
+        "radius": 11.0
+      }
+    },
+    {
+      "id": 9,
+      "layer": 2,
+      "geometry": {
+        "type": "circle",
+        "center": [
+          -60.0,
+          25.0
+        ],
+        "radius": 7.0
+      }
+    },
+    {
+      "id": 10,
+      "layer": 2,
+      "construction": true,
+      "geometry": {
+        "type": "circle",
+        "center": [
+          -60.0,
+          25.0
+        ],
+        "radius": 11.0
+      }
+    },
+    {
+      "id": 11,
+      "layer": 3,
+      "construction": true,
+      "geometry": {
+        "type": "line",
+        "a": [
+          -90.0,
+          0.0
+        ],
+        "b": [
+          90.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "layer": 3,
+      "construction": true,
+      "geometry": {
+        "type": "line",
+        "a": [
+          0.0,
+          -52.0
+        ],
+        "b": [
+          0.0,
+          52.0
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "layer": 3,
+      "construction": true,
+      "geometry": {
+        "type": "line",
+        "a": [
+          -75.0,
+          -25.0
+        ],
+        "b": [
+          -45.0,
+          -25.0
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "layer": 3,
+      "construction": true,
+      "geometry": {
+        "type": "line",
+        "a": [
+          -60.0,
+          -40.0
+        ],
+        "b": [
+          -60.0,
+          -10.0
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "layer": 3,
+      "construction": true,
+      "geometry": {
+        "type": "line",
+        "a": [
+          45.0,
+          -25.0
+        ],
+        "b": [
+          75.0,
+          -25.0
+        ]
+      }
+    },
+    {
+      "id": 16,
+      "layer": 3,
+      "construction": true,
+      "geometry": {
+        "type": "line",
+        "a": [
+          60.0,
+          -40.0
+        ],
+        "b": [
+          60.0,
+          -10.0
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "layer": 3,
+      "construction": true,
+      "geometry": {
+        "type": "line",
+        "a": [
+          45.0,
+          25.0
+        ],
+        "b": [
+          75.0,
+          25.0
+        ]
+      }
+    },
+    {
+      "id": 18,
+      "layer": 3,
+      "construction": true,
+      "geometry": {
+        "type": "line",
+        "a": [
+          60.0,
+          10.0
+        ],
+        "b": [
+          60.0,
+          40.0
+        ]
+      }
+    },
+    {
+      "id": 19,
+      "layer": 3,
+      "construction": true,
+      "geometry": {
+        "type": "line",
+        "a": [
+          -75.0,
+          25.0
+        ],
+        "b": [
+          -45.0,
+          25.0
+        ]
+      }
+    },
+    {
+      "id": 20,
+      "layer": 3,
+      "construction": true,
+      "geometry": {
+        "type": "line",
+        "a": [
+          -60.0,
+          10.0
+        ],
+        "b": [
+          -60.0,
+          40.0
+        ]
+      }
+    },
+    {
+      "id": 21,
+      "layer": 4,
+      "construction": true,
+      "geometry": {
+        "type": "dimension",
+        "kind": "linear",
+        "a": [
+          -80.0,
+          33.0
+        ],
+        "b": [
+          80.0,
+          33.0
+        ],
+        "offset": 28.0,
+        "text": null
+      }
+    },
+    {
+      "id": 22,
+      "layer": 4,
+      "construction": true,
+      "geometry": {
+        "type": "dimension",
+        "kind": "linear",
+        "a": [
+          -68.0,
+          -45.0
+        ],
+        "b": [
+          -68.0,
+          45.0
+        ],
+        "offset": 28.0,
+        "text": null
+      }
+    },
+    {
+      "id": 23,
+      "layer": 4,
+      "construction": true,
+      "geometry": {
+        "type": "dimension",
+        "kind": "linear",
+        "a": [
+          -60.0,
+          -25.0
+        ],
+        "b": [
+          60.0,
+          -25.0
+        ],
+        "offset": -34.0,
+        "text": null
+      }
+    },
+    {
+      "id": 24,
+      "layer": 4,
+      "construction": true,
+      "geometry": {
+        "type": "dimension",
+        "kind": "leader",
+        "tip": [
+          60.0,
+          32.0
+        ],
+        "elbow": [
+          67.0,
+          50.0
+        ],
+        "text": "4×Ø14"
+      }
+    }
+  ]
+}

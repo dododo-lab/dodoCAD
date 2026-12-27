@@ -1,0 +1,123 @@
+{
+  "format": "dodocad",
+  "version": 1,
+  "unit": "mm",
+  "name": "새 도면",
+  "camera": {
+    "center": [
+      0.0,
+      0.0
+    ],
+    "pxPerMm": 4.0
+  },
+  "heightMm": 18.0,
+  "activeLayer": 1,
+  "nextId": 1,
+  "layers": [
+    {
+      "id": 1,
+      "name": "외곽",
+      "color": [
+        220,
+        234,
+        250
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": true
+    },
+    {
+      "id": 2,
+      "name": "볼트 홀",
+      "color": [
+        113,
+        206,
+        255
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": true
+    },
+    {
+      "id": 3,
+      "name": "중심선",
+      "color": [
+        241,
+        185,
+        113
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "center",
+      "extrudable": false
+    },
+    {
+      "id": 4,
+      "name": "치수",
+      "color": [
+        80,
+        228,
+        207
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": false
+    },
+    {
+      "id": 5,
+      "name": "숨은선",
+      "color": [
+        172,
+        187,
+        208
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "hidden",
+      "extrudable": false
+    },
+    {
+      "id": 6,
+      "name": "보조선",
+      "color": [
+        193,
+        154,
+        255
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": false
+    },
+    {
+      "id": 7,
+      "name": "해치",
+      "color": [
+        235,
+        150,
+        207
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": false
+    },
+    {
+      "id": 8,
+      "name": "주석",
+      "color": [
+        255,
+        242,
+        140
+      ],
+      "visible": true,
+      "locked": false,
+      "lineType": "continuous",
+      "extrudable": false
+    }
+  ],
+  "entities": []
+}

@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dodoCAD — Android 모바일·태블릿 CAD 다운로드</title>
+  <meta name="description" content="Android용 dodoCAD APK를 다운로드하세요. 모바일과 태블릿에서 2D 정밀 제도, 3D 돌출, STL과 벡터 PDF 출력을 지원합니다.">
+  <meta name="theme-color" content="#0F141B">
+  <meta property="og:title" content="dodoCAD — Android 모바일·태블릿 CAD 다운로드">
+  <meta property="og:description" content="Android에서 2D 정밀 제도부터 3D 돌출·STL·벡터 PDF 출력까지 한 번에.">
+  <meta property="og:url" content="https://cad.dododo.app">
+  <meta property="og:image" content="https://cad.dododo.app/assets/tablet_2d.png">
+  <link rel="icon" href="./assets/dodocad_logo_mark.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <g id="mark">
+      <path class="frame" fill="none" stroke="#DCEAFA" stroke-width="5" stroke-linejoin="round" d="M39 37.5H43C49 37.5 53 41.5 53 47.5S49 57.5 43 57.5H33.5V43"/>
+      <path class="corner" fill="#71CEFF" d="M31 35H36V40H31Z"/>
+      <path class="guide" fill="none" stroke="#71CEFF" stroke-width="1.5" stroke-linejoin="round" d="M59 36H76M59 33.5V38.5M76 33.5V38.5"/>
+      <path class="ring" fill="none" stroke="#50E4CF" stroke-width="4.5" stroke-linejoin="round" d="M68 42.25A7.75 7.75 0 1 1 68 57.75A7.75 7.75 0 1 1 68 42.25Z"/>
+      <path class="core" fill="#50E4CF" d="M68 47.5A2.5 2.5 0 1 1 68 52.5A2.5 2.5 0 1 1 68 47.5Z"/>
+      <path class="letters" fill="none" stroke="#DCEAFA" stroke-width="2.6" stroke-linejoin="round" d="M46 65H40L38 67V71L40 73H46M49 74L53 65H55L59 74M50.5 71H57.5M63 65H68L70 67V71L68 73H63Z"/>
+      <path class="bars" fill="none" stroke="#71CEFF" stroke-width="2" stroke-linejoin="round" d="M31 69H34M74 69H77"/>
+    </g>
+    <path id="arrow" d="M6 18 18 6M7 6h11v11"/>
+    <path id="copy" d="M9 9h12v12H9zM15 6V3H3v12h3"/>
+    <path id="play" d="M6 4v16l13-8z"/>
+    <path id="expand" d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/>
+  </defs>
+</svg>
+<header>
+  <div class="wrap row">
+    <a class="brand" href="#download"><svg viewBox="28 28 52 52" aria-hidden="true"><use href="#mark"/></svg>dodoCAD</a>
+    <span class="version">v0.4.0</span>
+    <button id="menu" aria-controls="nav" aria-expanded="false" aria-label="메뉴"><svg><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <nav id="nav">
+      <a href="#download" aria-current="location">다운로드</a><a href="#preview">미리보기</a><a href="#features">기능</a><a href="#install">설치 가이드</a>
+      <a href="./preview/">웹 시안 <svg><use href="#arrow"/></svg></a>
+      <a class="outline" href="https://github.com/dododo-lab/dodoCAD">GitHub <svg><use href="#arrow"/></svg></a>
+    </nav>
+  </div>
+</header>
+<main>
+<section id="download" class="grid">
+  <div class="wrap">
+    <div class="hero">
+      <div>
+        <small class="status">ANDROID &nbsp;/&nbsp; INTERNAL BUILD</small>
+        <h1>정밀하고 빠른 모바일·태블릿 CAD<strong>dodo<span>CAD</span></strong></h1>
+        <p>Rust 기하 커널 · wgpu Vulkan 엔진 · <span class="native">Jetpack Compose 네이티브.</span><br>2D 정밀 제도부터 3D 돌출·STL·벡터 PDF 출력까지 한 번에.</p>
+        <ul class="chips"><li>Rust + wgpu Vulkan</li><li>Android 8.0+</li><li>태블릿 3열 UI</li><li>PDF 1.4 벡터</li></ul>
+        <a class="cta" id="apk" href="https://github.com/dododo-lab/dodoCAD/releases/download/v0.4.0-internal/dodoCAD-v0.4.0-internal.apk" download><svg><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>APK 다운로드</a>
+        <div id="meta">v0.4.0-internal · 18.7 MB · <span>arm64-v8a / x86_64</span> · <span>Android 8.0+ (API 26)</span></div>
+        <div class="actions">
+          <a href="./assets/Bracket_01.pdf"><svg><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h4"/></svg>샘플 PDF 보기</a>
+          <a href="./preview/"><svg><path d="M2 4h20v16H2zM2 9h20M6 6.5h.1"/></svg>브라우저 시안 체험</a>
+          <button data-motion><svg><use href="#play"/></svg>로고 모션 재생</button>
+        </div>
+      </div>
+      <aside>
+        <button class="drawing grid" data-motion aria-label="Do+CAD 엠블럼 모션 재생">
+          <small>FIG. 01 &nbsp; / &nbsp; Do+CAD</small>
+          <svg class="plate" viewBox="0 0 460 310" aria-hidden="true">
+            <defs><marker id="tip" viewBox="0 0 10 8" refX="10" refY="4" markerWidth="10" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 4 0 8 2 4Z" fill="#71ceff"/></marker></defs>
+            <g stroke="#71ceff" stroke-width=".9" fill="none">
+              <path opacity=".65" d="M115 64V25M345 82V25M106 60H58M106 260H58M178 135H405"/>
+              <path stroke-dasharray="13 4 2 4" opacity=".65" d="M300 47V209M93 185H366M230 58V277"/>
+              <path marker-start="url(#tip)" marker-end="url(#tip)" d="M115 35H345M69 60V260"/>
+              <path marker-start="url(#tip)" d="M335.4 99.6 369 66H422"/>
+              <path opacity=".5" d="M18 35h16m-8-8v16m-8 231h16m-8-8v16M426 35h16m-8-8v16m-8 231h16m-8-8v16"/>
+            </g>
+            <g fill="#71ceff" font-size="12" font-family="monospace" text-anchor="middle">
+              <text x="230" y="27">46.00</text><text transform="translate(60 160) rotate(-90)">40.00</text><text x="395" y="59">Ø20.00</text>
+            </g>
+            <use href="#mark" transform="translate(-40 -115) scale(5)"/>
+          </svg>
+          <span><svg><use href="#play"/></svg></span>
+        </button>
+        <div class="scan">
+          <img width="99" height="99" src="./assets/qr_cad_dododo_app.svg" alt="cad.dododo.app 다운로드 페이지 QR 코드">
+          <div><b>휴대폰으로 다운로드</b><p>스마트폰 카메라로 QR 코드를 스캔해<br>휴대폰에서 APK를 다운로드하세요.</p><code>cad.dododo.app</code></div>
+        </div>
+      </aside>
+    </div>
+    <div class="integrity panel">
+      <div class="row"><h2><svg><path d="M12 2 3 6v6q0 6 9 10 9-4 9-10V6zM8 12l3 3 5-6"/></svg>SHA-256 무결성 검증</h2>
+        <a id="checksum" href="https://github.com/dododo-lab/dodoCAD/releases/download/v0.4.0-internal/dodoCAD-v0.4.0-internal.apk.sha256" download>.sha256 다운로드 <svg><path d="M12 3v12m-5-5 5 5 5-5M4 19h16"/></svg></a>
+        <a id="release" href="https://github.com/dododo-lab/dodoCAD/releases/tag/v0.4.0-internal">GitHub Release <svg><use href="#arrow"/></svg></a>
+      </div>
+      <div class="command"><code id="hash">5729754b9cb9b743860a05148f8f7896d28644a236fe34ee93acd3d942533127</code><button data-copy="hash"><svg><use href="#copy"/></svg>복사</button></div>
+    </div>
+  </div>
+</section>
+<section id="preview" class="wrap block">
+  <small>01 &nbsp;/&nbsp; PREVIEW</small>
+  <div class="row"><h2>화면 미리보기</h2>
+    <div role="tablist" aria-label="Android 화면과 출력 예시">
+      <button role="tab" id="t1" aria-selected="true" aria-controls="panel" data-image="tablet_2d">태블릿 2D</button>
+      <button role="tab" id="t2" aria-selected="false" aria-controls="panel" tabindex="-1" data-image="tablet_3d">태블릿 3D</button>
+      <button role="tab" id="t3" aria-selected="false" aria-controls="panel" tabindex="-1" data-image="phone_2d">모바일 2D</button>
+      <button role="tab" id="t4" aria-selected="false" aria-controls="panel" tabindex="-1" data-image="phone_3d">모바일 3D</button>
+      <button role="tab" id="t5" aria-selected="false" aria-controls="panel" tabindex="-1" data-image="pdf_page">벡터 PDF A4</button>
+    </div>
+  </div>
+  <div role="tabpanel" id="panel" aria-labelledby="t1">
+    <button id="zoom" class="grid"><img src="./assets/tablet_2d.png" alt="Bracket_01 태블릿 2D 확대 보기"><span><svg><use href="#expand"/></svg></span></button>
+  </div>
+</section>
+<section class="wrap block" id="features">
+  <small>02 &nbsp;/&nbsp; FEATURES</small><h2>핵심 기능</h2>
+  <div class="cards">
+    <article><svg><circle cx="12" cy="12" r="7"/><path d="M12 1v7m0 8v7M1 12h7m8 0h7"/></svg><h3>2D 정밀 작도</h3><p>OSNAP 9종으로 끝점, 중심점, 교차점 등을 정확하게 잡습니다.</p></article>
+    <article><svg><path d="M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg><h3>3D 돌출 프리뷰</h3><p>닫힌 윤곽에 높이를 주고 입체 형상을 확인한 뒤 바이너리 STL로 저장합니다.</p></article>
+    <article><svg><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 4v16M16 4v16"/></svg><h3>태블릿 3열 워크스페이스</h3><p>도구와 레이어를 도면 양옆에 배치하고 S-Pen과 키보드 단축키를 지원합니다.</p></article>
+    <article><svg><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg><h3>DXF 호환 확장</h3><p>INSERT · MTEXT · ELLIPSE · SPLINE · HATCH 객체를 불러옵니다.</p></article>
+    <article><svg><path d="M4 2h11l5 5v15H4zM15 2v6h5M8 12h8m-8 5h5"/></svg><h3>순수 Rust 벡터 PDF 1.4</h3><p>도면에 맞춰 A4 방향을 자동으로 정하고 표제란, 선종, 치수를 함께 출력합니다.</p></article>
+    <article><svg><path d="M3 18a10 10 0 1 1 18 0zM12 14l6-7M6 12h1m5-6v1"/></svg><h3>R8 최적화 · Vulkan 가속</h3><p>APK 용량은 18.7 MB이며 에뮬레이터에서 측정한 콜드 런치 시간은 361 ms입니다.</p></article>
+  </div>
+</section>
+<section class="wrap block" id="install">
+  <small>03 &nbsp;/&nbsp; INSTALLATION</small><h2>Android 설치 가이드</h2>
+  <ol class="cards">
+    <li><h3><a href="#download">APK 다운로드 ↑</a></h3><p>Android 8.0 이상 기기에서 APK를 내려받고 다운로드한 파일을 엽니다.</p></li>
+    <li><h3>설치 권한 허용</h3><p>‘출처를 알 수 없는 앱 설치’ 설정에서 파일을 연 앱에만 설치를 허용하고 설치 후 권한을 끕니다.</p></li>
+    <li><h3>샘플 도면 확인</h3><p>dodoCAD를 실행하고 Bracket_01 도면을 열어 작도 화면을 확인합니다.</p></li>
+  </ol>
+  <p class="notice">디버그 키로 서명한 내부 테스트 빌드입니다. 정식 배포 시 업로드 키스토어로 전환할 예정입니다.</p>
+  <h3>ADB로 설치</h3>
+  <div class="command"><code id="adb">adb install -r dodoCAD-v0.4.0-internal.apk</code><button data-copy="adb"><svg><use href="#copy"/></svg>복사</button></div>
+</section>
+<section class="wrap block">
+  <small>04 &nbsp;/&nbsp; RELEASES</small><h2>릴리스 노트</h2>
+  <dl>
+    <dt>v0.4.0</dt><dd>Do+CAD 로고와 실행 모션, 벡터 PDF 출력, R8 최적화</dd>
+    <dt>v0.3</dt><dd>태블릿 3열 UI, S-Pen 입력과 키보드 단축키</dd>
+    <dt>v0.2</dt><dd>문자·배율·대칭 도구, 레이어 관리와 DXF 호환 확장</dd>
+    <dt>v0.1</dt><dd>2D 작도와 3D 돌출 미리보기</dd>
+  </dl>
+</section>
+</main>
+<footer><div class="wrap row"><span>© 2026 dododo-lab · dodoCAD</span><a href="https://github.com/dododo-lab/dodoCAD">GitHub</a><a href="https://github.com/dododo-lab/dodoCAD/releases">릴리스</a><a href="./preview/">브라우저 시안</a></div></footer>
+<dialog id="lightbox" aria-label="확대 보기"><button aria-label="닫기"><svg><path d="M5 5l14 14M5 19 19 5"/></svg></button><img alt=""></dialog>
+<dialog id="motion" aria-label="로고 모션"><div class="grid"></div><svg viewBox="28 28 52 52" aria-hidden="true"></svg><b>dodoCAD</b><button>건너뛰기</button></dialog>
+<div role="status"></div>
+</body>
+</html>

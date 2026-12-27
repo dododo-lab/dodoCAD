@@ -1,0 +1,562 @@
+package com.dodocad.app
+
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.view.KeyEvent
+import android.view.MotionEvent
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ManagedActivityResultLauncher
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dodocad.app.bridge.CadTool
+import com.dodocad.app.ui.components.BarButton
+import com.dodocad.app.ui.components.BottomThumbToolbar
+import com.dodocad.app.ui.components.CadIcons
+import com.dodocad.app.ui.components.CrosshairLoupeOverlay
+import com.dodocad.app.ui.components.DimensionKeypad
+import com.dodocad.app.ui.components.HeightSlider
+import com.dodocad.app.ui.components.LayerActions
+import com.dodocad.app.ui.components.LaunchSplashOverlay
+import com.dodocad.app.ui.components.LayerSheet
+import com.dodocad.app.ui.components.PrecisionHud
+import com.dodocad.app.ui.components.TabletToolRail
+import com.dodocad.app.ui.components.TextInputDialog
+import com.dodocad.app.ui.components.TopBarActions
+import com.dodocad.app.ui.components.TopCadBar
+import com.dodocad.app.ui.input.CadShortcut
+import com.dodocad.app.ui.input.onShortcutKey
+import com.dodocad.app.ui.layout.WindowLayout
+import com.dodocad.app.ui.theme.DodoCadTheme
+import com.dodocad.app.ui.theme.KeyShape
+import com.dodocad.app.ui.theme.PanelShape
+import com.dodocad.app.ui.viewport.CadViewportSurface
+import com.dodocad.app.viewmodel.CadPanel
+import com.dodocad.app.viewmodel.CadUiState
+import com.dodocad.app.viewmodel.CadViewModel
+import com.dodocad.app.viewmodel.ExportKind
+import com.dodocad.app.viewmodel.ImportKind
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: CadViewModel by viewModels()
+
+    /** 실행 모션을 건너뛴 손짓이 끝날 때까지 도면에 닿지 않게 막는 중인지. */
+    private var skipping = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        val animatorScale = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        viewModel.startLaunch(restored = savedInstanceState != null, animatorScale)
+        setContent {
+            DodoCadTheme {
+                Box(Modifier.fillMaxSize().onPreviewKeyEvent { onLaunchKey(it.nativeKeyEvent) }) {
+                    // 작업 화면은 모션을 기다리지 않고 곧바로 표면을 만들고 그린다.
+                    CadScreen(viewModel)
+                    if (viewModel.launching) LaunchSplashOverlay(onFinish = viewModel::finishLaunch)
+                }
+            }
+        }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            skipping = viewModel.launching
+            viewModel.finishLaunch()
+        }
+        return skipping || super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+        // 휠이 가려진 도면을 확대하지 않게 한다. hover는 화면 읽기 탐색에 필요해 그대로 보낸다.
+        (viewModel.launching && event.actionMasked == MotionEvent.ACTION_SCROLL) ||
+            super.dispatchGenericMotionEvent(event)
+
+    /** 실행 모션 중에는 가려진 화면이 키를 받지 않게 한다. 음량이나 뒤로 가기 같은 시스템 키는 막지 않는다. */
+    private fun onLaunchKey(event: KeyEvent): Boolean {
+        if (!viewModel.launching || event.isSystem) return false
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in SKIP_KEYS) viewModel.finishLaunch()
+        return true
+    }
+
+    /** 초점이 있는 화면 요소가 쓰지 않은 키만 온다. 대화상자와 메뉴는 별도 창이라 여기에 오지 않는다. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        onLaunchKey(event) || viewModel.onShortcutKey(event) || super.onKeyDown(keyCode, event)
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.finishLaunch()
+        viewModel.autosave()
+    }
+
+    private companion object {
+        val SKIP_KEYS = setOf(
+            KeyEvent.KEYCODE_ESCAPE,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_SPACE,
+        )
+    }
+}
+
+@Composable
+private fun CadScreen(viewModel: CadViewModel) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    if (state.failed) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), Alignment.Center) {
+            Text(stringResource(R.string.native_failed), color = MaterialTheme.colorScheme.error)
+        }
+        return
+    }
+
+    val snackbar = remember { SnackbarHostState() }
+    val undoLabel = stringResource(R.string.undo)
+    LaunchedEffect(viewModel) {
+        viewModel.messages.collect { message ->
+            // 새 소식이 밀리지 않도록 이전 알림은 바로 닫는다.
+            snackbar.currentSnackbarData?.dismiss()
+            val result = snackbar.showSnackbar(
+                message = message.text,
+                actionLabel = undoLabel.takeIf { message.offerUndo },
+                duration = SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed) viewModel.undo()
+        }
+    }
+
+    var pendingReplace by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    /** 저장하지 않은 변경이 있으면 도면을 바꾸기 전에 확인한다. */
+    fun replaceDocument(action: () -> Unit) {
+        if (state.dirty) pendingReplace = action else action()
+    }
+
+    val actions = rememberFileActions(viewModel, ::replaceDocument)
+    BackHandler(enabled = state.canGoBack) { viewModel.back() }
+
+    val inspectorFocus = remember { FocusRequester() }
+    val workspaceFocus = remember { FocusRequester() }
+    var focusInside by remember { mutableStateOf(false) }
+    val keypadOpen = state.panel == CadPanel.Keypad
+    // 키패드가 사라지며 초점을 잃으면 다음 Enter가 엉뚱한 버튼을 누르므로 작업 화면이 돌려받는다.
+    LaunchedEffect(keypadOpen) {
+        if (!keypadOpen && !focusInside) workspaceFocus.requestFocus()
+    }
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .onFocusChanged { focusInside = it.hasFocus }
+            .focusRequester(workspaceFocus)
+            .focusTarget()
+            .background(MaterialTheme.colorScheme.background)
+            // 초점이 있는 버튼이 Esc를 초점 이동으로 쓰기 전에 먼저 받는다.
+            .onPreviewKeyEvent { key -> viewModel.onShortcutKey(key.nativeKeyEvent) { it == CadShortcut.Back } },
+    ) {
+        val layout = WindowLayout.of(maxWidth, maxHeight)
+        SideEffect { viewModel.setLayout(layout) }
+        CadWorkspace(
+            // 창 유형이 바뀐 첫 프레임부터 도크 너비를 반영해 표면 크기가 두 번 바뀌지 않게 한다.
+            state = state.on(layout),
+            viewModel = viewModel,
+            layout = layout,
+            narrow = maxWidth < 420.dp,
+            sheetHeight = maxHeight * 0.55f,
+            actions = actions,
+            snackbar = snackbar,
+            inspectorFocus = inspectorFocus,
+        )
+    }
+
+    state.hud.textPrompt?.let { prompt ->
+        TextInputDialog(
+            prompt = prompt,
+            layerName = state.layers.run { layers.firstOrNull { it.id == activeId }?.name.orEmpty() },
+            error = state.textError,
+            busy = state.placingText,
+            onSubmit = viewModel::submitText,
+            onCancel = viewModel::cancelText,
+        )
+    }
+
+    pendingReplace?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingReplace = null },
+            title = { Text(stringResource(R.string.discard_title)) },
+            text = { Text(stringResource(R.string.discard_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingReplace = null
+                        action()
+                    },
+                ) { Text(stringResource(R.string.discard_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingReplace = null }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+}
+
+/**
+ * 창 유형에 맞춘 작업 화면.
+ *
+ * 도면 표면은 유형이 바뀌어도 같은 자리에 두어 다시 만들지 않는다. 넓은 태블릿은 레일·도면·도크를 나란히 두고,
+ * 나머지는 화면을 채운 도면 위에 막대와 패널을 겹친다.
+ */
+@Composable
+private fun CadWorkspace(
+    state: CadUiState,
+    viewModel: CadViewModel,
+    layout: WindowLayout,
+    narrow: Boolean,
+    sheetHeight: Dp,
+    actions: TopBarActions,
+    snackbar: SnackbarHostState,
+    inspectorFocus: FocusRequester,
+) {
+    val compact = layout == WindowLayout.CompactLandscape
+    val expanded = layout == WindowLayout.ExpandedTablet
+    val open = state.panel != CadPanel.None
+    val barInsets = WindowInsets.safeDrawing
+    val colors = MaterialTheme.colorScheme
+    val belowTopBar = if (expanded) {
+        Modifier.windowInsetsPadding(barInsets.only(WindowInsetsSides.Top)).padding(top = layout.topBar)
+    } else {
+        Modifier
+    }
+
+    Row(Modifier.fillMaxSize().then(belowTopBar)) {
+        if (expanded) {
+            TabletToolRail(
+                state,
+                onTab = viewModel::selectTab,
+                onTool = viewModel::selectTool,
+                modifier = Modifier
+                    .background(colors.surface)
+                    .windowInsetsPadding(barInsets.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom)),
+            )
+        }
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+            CadViewportSurface(viewModel, state.penOnly, Modifier.fillMaxSize())
+            CrosshairLoupeOverlay(state.hud, onBadge = viewModel::openKeypad, modifier = Modifier.fillMaxSize())
+            if (expanded) {
+                val sides = if (open) WindowInsetsSides.Bottom else WindowInsetsSides.Bottom + WindowInsetsSides.End
+                CanvasControls(state, viewModel, tablet = true, snackbar, Modifier.windowInsetsPadding(barInsets.only(sides)))
+            }
+        }
+        layout.panelWidth?.takeIf { expanded && open }?.let { width ->
+            Panel(
+                state,
+                viewModel,
+                layout,
+                inspectorFocus,
+                Modifier
+                    .background(colors.surfaceContainer)
+                    .windowInsetsPadding(barInsets.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
+                    .width(width)
+                    .fillMaxHeight(),
+            )
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Surface(
+            Modifier.fillMaxWidth().semantics {
+                isTraversalGroup = true
+                traversalIndex = -1f
+            },
+            color = colors.surface,
+        ) {
+            Column(Modifier.windowInsetsPadding(barInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+                TopCadBar(state, layout, narrow, actions, inspectorFocus)
+                if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        }
+        if (expanded) return@Column
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val inside = Modifier.windowInsetsPadding(barInsets.only(WindowInsetsSides.Horizontal))
+            CanvasControls(state, viewModel, layout.isTablet, snackbar, inside)
+            layout.panelWidth?.takeIf { open }?.let { width ->
+                if (layout.isTablet) {
+                    // 패널 밖을 누르면 닫기만 하고 도면에는 전달하지 않는다.
+                    Box(
+                        Modifier.fillMaxSize().clickable(
+                            interactionSource = null,
+                            indication = null,
+                            onClickLabel = stringResource(R.string.close),
+                            onClick = viewModel::closePanel,
+                        ),
+                    )
+                }
+                Panel(
+                    state,
+                    viewModel,
+                    layout,
+                    inspectorFocus,
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .then(inside)
+                        .padding(12.dp)
+                        .width(width)
+                        .fillMaxHeight()
+                        .panelFrame(),
+                )
+            }
+        }
+        if (open && layout.panelWidth == null) {
+            Panel(
+                state,
+                viewModel,
+                layout,
+                inspectorFocus,
+                Modifier.fillMaxWidth().heightIn(max = sheetHeight).panelFrame(),
+            )
+        }
+        Surface(Modifier.fillMaxWidth(), color = colors.surface) {
+            BottomThumbToolbar(
+                state = state,
+                compact = compact,
+                showHeight = !layout.isTablet,
+                onTab = viewModel::selectTab,
+                onTool = viewModel::selectTool,
+                onHeight = viewModel::setHeight,
+                onHeightInput = viewModel::openKeypad,
+                modifier = Modifier.windowInsetsPadding(
+                    barInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+                ),
+            )
+        }
+    }
+}
+
+/** 도면 가장자리의 좌표 표시줄, 맞춤·입력 버튼, 알림과 태블릿의 3D 높이 막대. */
+@Composable
+private fun CanvasControls(
+    state: CadUiState,
+    viewModel: CadViewModel,
+    tablet: Boolean,
+    snackbar: SnackbarHostState,
+    modifier: Modifier,
+) {
+    val solid = state.hud.solid
+    Box(modifier.fillMaxSize().padding(12.dp)) {
+        if (!solid) {
+            PrecisionHud(
+                state.hud,
+                onInput = viewModel::openKeypad,
+                // 도크를 열어 좁아진 도면에서도 오른쪽 버튼과 겹치지 않게 한다.
+                modifier = Modifier.align(Alignment.BottomStart).padding(end = if (tablet) 60.dp else 0.dp),
+            )
+        }
+        // 태블릿 3D에서는 하단 중앙의 높이 막대에 자리를 내준다.
+        Column(Modifier.align(if (tablet && solid) Alignment.TopEnd else Alignment.BottomEnd)) {
+            BarButton(CadIcons.Fit, R.string.tool_fit) { viewModel.selectTool(CadTool.Fit) }
+            if (!solid) {
+                BarButton(CadIcons.Keypad, R.string.keypad, active = state.panel == CadPanel.Keypad) {
+                    viewModel.togglePanel(CadPanel.Keypad)
+                }
+            }
+        }
+        if (tablet && solid) {
+            Surface(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp).widthIn(max = 480.dp).fillMaxWidth(),
+                shape = PanelShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                HeightSlider(state.hud.heightMm, viewModel::setHeight, viewModel::openKeypad)
+            }
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter))
+    }
+}
+
+@Composable
+private fun Modifier.panelFrame(): Modifier = this
+    .background(MaterialTheme.colorScheme.surfaceContainer, PanelShape)
+    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, PanelShape)
+
+/** 레이어 또는 키패드 패널. 아래 도면으로 터치가 새지 않게 막는다. */
+@Composable
+private fun Panel(
+    state: CadUiState,
+    viewModel: CadViewModel,
+    layout: WindowLayout,
+    inspectorFocus: FocusRequester,
+    modifier: Modifier,
+) {
+    Column(
+        modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent().changes.forEach { it.consume() }
+            }
+        },
+    ) {
+        val keypadTitle = if (state.hud.awaitingScale) R.string.scale_input else R.string.keypad
+        Row(
+            Modifier.fillMaxWidth().padding(start = if (layout.isTablet) 8.dp else 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (layout.isTablet) {
+                InspectorTabs(state.panel, viewModel::showPanel, Modifier.weight(1f))
+                BarButton(CadIcons.Collapse, R.string.inspector_collapse) {
+                    // 사라질 버튼 대신 인스펙터를 다시 열 버튼으로 초점을 옮긴다.
+                    inspectorFocus.requestFocus()
+                    viewModel.closePanel()
+                }
+            } else {
+                Text(
+                    stringResource(if (state.panel == CadPanel.Layers) R.string.layers else keypadTitle),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                BarButton(CadIcons.Close, R.string.close, onClick = viewModel::closePanel)
+            }
+        }
+        if (state.panel == CadPanel.Layers) {
+            val actions = remember(viewModel) {
+                LayerActions(viewModel::setLayer, viewModel::addLayer, viewModel::deleteLayer)
+            }
+            LayerSheet(state.layers, actions, Modifier.weight(1f, fill = false))
+        } else {
+            DimensionKeypad(
+                state.keypad,
+                state.keypadInvalid,
+                onKey = viewModel::pressKeypad,
+                onField = viewModel::selectKeypadField,
+                onHardwareKey = { key -> viewModel.onShortcutKey(key) { it is CadShortcut.Keypad } },
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            )
+        }
+    }
+}
+
+/** 태블릿 인스펙터의 레이어 ↔ 키패드 전환. */
+@Composable
+private fun InspectorTabs(panel: CadPanel, onSelect: (CadPanel) -> Unit, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(modifier.selectableGroup().padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
+        for ((tab, label) in listOf(CadPanel.Layers to R.string.layers, CadPanel.Keypad to R.string.inspector_keypad)) {
+            val selected = tab == panel
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(KeyShape)
+                    .background(if (selected) colors.primaryContainer else Color.Transparent)
+                    .selectable(selected = selected, role = Role.Tab) { onSelect(tab) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    stringResource(label),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberFileActions(viewModel: CadViewModel, replace: (() -> Unit) -> Unit): TopBarActions {
+    val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let { viewModel.importFrom(it, ImportKind.Document) }
+    }
+    val openDxf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let { viewModel.importFrom(it, ImportKind.Dxf) }
+    }
+    val exporters: Map<ExportKind, ManagedActivityResultLauncher<String, Uri?>> =
+        ExportKind.entries.associateWith { kind ->
+            rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(kind.mime)) { uri: Uri? ->
+                uri?.let { viewModel.exportTo(it, kind) }
+            }
+        }
+    // DXF와 .dodo.json의 MIME은 파일 앱마다 달라 확장자로 거를 수 없으므로 모든 형식을 허용한다.
+    val any = arrayOf("*/*")
+    return TopBarActions(
+        newDocument = { replace(viewModel::newDocument) },
+        openSample = { replace(viewModel::openSample) },
+        open = { replace { openDocument.launch(any) } },
+        importDxf = { replace { openDxf.launch(any) } },
+        export = { exporters.getValue(it).launch(viewModel.suggestedName(it)) },
+        setSolid = viewModel::setSolid,
+        undo = viewModel::undo,
+        redo = viewModel::redo,
+        setSnap = viewModel::setSnap,
+        setGridStep = viewModel::setGridStep,
+        toggleLayers = { viewModel.togglePanel(CadPanel.Layers) },
+        toggleInspector = viewModel::toggleInspector,
+        setHaptics = viewModel::setHaptics,
+        setPenOnly = viewModel::setPenOnly,
+    )
+}

@@ -1,0 +1,16 @@
+[package]
+name = "dodo-core"
+description = "dodoCAD 2D CAD 커널: 문서, 스냅, 편집, 교환 형식, 돌출"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rstar = "0.14"
+dxf = "0.6"
+spade = "2"

@@ -1,0 +1,32 @@
+# Rust
+/target/
+**/target/
+Cargo.lock.bak
+
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/captures/
+android/.idea/
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+/dist/
+
+# Native built libraries
+android/app/src/main/jniLibs/**/*.so
+
+# macOS / editors
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Temporary agent/debug outputs
+*.log
+/tmp/

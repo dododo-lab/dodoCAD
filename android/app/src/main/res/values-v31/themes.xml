@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 시스템 시작 화면을 실행 모션의 첫 프레임과 같은 바탕색으로 잇는다. -->
+    <style name="Theme.DodoCad" parent="Theme.DodoCad.Base">
+        <item name="android:windowSplashScreenBackground">@color/canvas</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/canvas</item>
+    </style>
+</resources>

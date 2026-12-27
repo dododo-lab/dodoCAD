@@ -1,0 +1,24 @@
+[package]
+name = "dodo-android-bridge"
+description = "dodoCAD Android JNI 브리지"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dodo_android_bridge"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dodo-core.workspace = true
+dodo-render.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jni = "0.22"
+log = "0.4"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-sys = "0.6"
+android_logger = "0.15"

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 원본: docs/design/brand/dodocad_logo_mark.svg. 실행 모션(LaunchSplashOverlay.kt)도 같은 경로를 쓴다. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M39 37.5H43C49 37.5 53 41.5 53 47.5S49 57.5 43 57.5H33.5V43"
+        android:strokeWidth="5"
+        android:strokeColor="#DCEAFA"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#71CEFF"
+        android:pathData="M31 35H36V40H31Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M59 36H76M59 33.5V38.5M76 33.5V38.5"
+        android:strokeWidth="1.5"
+        android:strokeColor="#71CEFF"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68 42.25A7.75 7.75 0 1 1 68 57.75A7.75 7.75 0 1 1 68 42.25Z"
+        android:strokeWidth="4.5"
+        android:strokeColor="#50E4CF"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#50E4CF"
+        android:pathData="M68 47.5A2.5 2.5 0 1 1 68 52.5A2.5 2.5 0 1 1 68 47.5Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M46 65H40L38 67V71L40 73H46M49 74L53 65H55L59 74M50.5 71H57.5M63 65H68L70 67V71L68 73H63Z"
+        android:strokeWidth="2.6"
+        android:strokeColor="#DCEAFA"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31 69H34M74 69H77"
+        android:strokeWidth="2"
+        android:strokeColor="#71CEFF"
+        android:strokeLineJoin="round" />
+</vector>

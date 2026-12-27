@@ -1,0 +1,88 @@
+package com.dodocad.app.ui.components
+
+import androidx.annotation.StringRes
+import com.dodocad.app.R
+import com.dodocad.app.bridge.CadTool
+import com.dodocad.app.bridge.DimensionField
+import com.dodocad.app.bridge.HudState
+import com.dodocad.app.bridge.SnapKind
+import java.util.Locale
+
+@get:StringRes
+val CadTool.label: Int
+    get() = when (this) {
+        CadTool.Select -> R.string.tool_select
+        CadTool.Line -> R.string.tool_line
+        CadTool.Polyline -> R.string.tool_polyline
+        CadTool.Circle -> R.string.tool_circle
+        CadTool.Arc -> R.string.tool_arc
+        CadTool.Rectangle -> R.string.tool_rectangle
+        CadTool.Text -> R.string.tool_text
+        CadTool.Move -> R.string.tool_move
+        CadTool.Copy -> R.string.tool_copy
+        CadTool.Rotate -> R.string.tool_rotate
+        CadTool.Scale -> R.string.tool_scale
+        CadTool.Mirror -> R.string.tool_mirror
+        CadTool.Offset -> R.string.tool_offset
+        CadTool.Trim -> R.string.tool_trim
+        CadTool.Fillet -> R.string.tool_fillet
+        CadTool.Delete -> R.string.tool_delete
+        CadTool.Distance -> R.string.tool_distance
+        CadTool.Angle -> R.string.tool_angle
+        CadTool.Radius -> R.string.tool_radius
+        CadTool.Area -> R.string.tool_area
+        CadTool.Extrude -> R.string.tool_extrude
+        CadTool.Orbit -> R.string.tool_orbit
+        CadTool.Fit -> R.string.tool_fit
+    }
+
+@get:StringRes
+val SnapKind.label: Int
+    get() = when (this) {
+        SnapKind.Endpoint -> R.string.snap_endpoint
+        SnapKind.Midpoint -> R.string.snap_midpoint
+        SnapKind.Center -> R.string.snap_center
+        SnapKind.Quadrant -> R.string.snap_quadrant
+        SnapKind.Intersection -> R.string.snap_intersection
+        SnapKind.Perpendicular -> R.string.snap_perpendicular
+        SnapKind.Grid -> R.string.snap_grid
+        SnapKind.Ortho -> R.string.snap_ortho
+        SnapKind.Polar -> R.string.snap_polar
+    }
+
+@get:StringRes
+val DimensionField.label: Int
+    get() = when (this) {
+        DimensionField.Length -> R.string.field_length
+        DimensionField.Angle -> R.string.field_angle
+        DimensionField.Absolute -> R.string.field_absolute
+        DimensionField.Relative -> R.string.field_relative
+        DimensionField.Height -> R.string.field_height
+        DimensionField.Scale -> R.string.field_scale
+    }
+
+/** 여러 단계를 거치는 도구의 다음 동작 안내. */
+@get:StringRes
+val HudState.guide: Int?
+    get() = when (tool) {
+        CadTool.Text -> R.string.guide_text.takeIf { textPrompt == null }
+        CadTool.Scale -> when {
+            selection.isEmpty() -> R.string.guide_select
+            !pending -> R.string.guide_scale_base
+            else -> R.string.guide_scale_value
+        }
+
+        CadTool.Mirror -> when {
+            selection.isEmpty() -> R.string.guide_select
+            !pending -> R.string.guide_mirror_first
+            else -> R.string.guide_mirror_second
+        }
+
+        else -> null
+    }
+
+/** 5.0처럼 소수가 없는 값은 정수로 줄여 적는다. */
+fun Double.short(): String = if (this % 1.0 == 0.0 && this in -1e9..1e9) toLong().toString() else toString()
+
+/** 네이티브 입력 형식과 같은 소수점을 쓰도록 로캘을 고정한다. */
+fun Double.mm(): String = String.format(Locale.ROOT, "%.2f", this)

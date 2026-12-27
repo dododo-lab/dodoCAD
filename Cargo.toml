@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/dodo-core", "crates/dodo-render", "crates/dodo-android-bridge"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace.dependencies]
+dodo-core = { path = "crates/dodo-core" }
+dodo-render = { path = "crates/dodo-render" }
+glam = { version = "0.34", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+# 커널 수치 연산과 렌더 테스트가 디버그 빌드에서도 쓸 만한 속도로 돌도록 한다.
+[profile.dev]
+opt-level = 1

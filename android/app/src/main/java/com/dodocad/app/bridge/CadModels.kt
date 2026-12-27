@@ -1,0 +1,244 @@
+package com.dodocad.app.bridge
+
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+/** Rust가 받는 도구 이름과 일치하는 식별자. */
+enum class CadTool(val id: String) {
+    Select("select"),
+    Line("line"),
+    Polyline("polyline"),
+    Circle("circle"),
+    Arc("arc"),
+    Rectangle("rectangle"),
+    Text("text"),
+    Move("move"),
+    Copy("copy"),
+    Rotate("rotate"),
+    Scale("scale"),
+    Mirror("mirror"),
+    Offset("offset"),
+    Trim("trim"),
+    Fillet("fillet"),
+    Delete("delete"),
+    Distance("distance"),
+    Angle("angle"),
+    Radius("radius"),
+    Area("area"),
+    Extrude("extrude"),
+    Orbit("orbit"),
+    Fit("fit"),
+    ;
+
+    companion object {
+        fun of(id: String): CadTool = entries.firstOrNull { it.id == id } ?: Select
+    }
+}
+
+/** 디자인 시스템의 표 순서와 색. */
+enum class SnapKind(val id: String, val color: Long) {
+    Endpoint("endpoint", 0xFF63ED99),
+    Midpoint("midpoint", 0xFF48DDFF),
+    Center("center", 0xFFFFAB58),
+    Quadrant("quadrant", 0xFFC19AFF),
+    Intersection("intersection", 0xFFFFE16B),
+    Perpendicular("perpendicular", 0xFFFF91CE),
+    Grid("grid", 0xFF99BAFF),
+    Ortho("ortho", 0xFFF5F8FF),
+    Polar("polar", 0xFFF1B971),
+    ;
+
+    companion object {
+        fun of(id: String): SnapKind? = entries.firstOrNull { it.id == id }
+    }
+}
+
+enum class DimensionField(val id: String) {
+    Length("length"),
+    Angle("angle"),
+    Absolute("absolute"),
+    Relative("relative"),
+    Height("height"),
+    Scale("scale"),
+}
+
+enum class LayerProperty(val id: String) {
+    Visible("visible"),
+    Locked("locked"),
+
+    /** 계약의 `visible|locked`에 더한 확장. 켜기만 지원한다. */
+    Active("active"),
+}
+
+data class CadCursor(val x: Double, val y: Double, val xPx: Float, val yPx: Float)
+
+/** 현재 벡터의 치수 배지. */
+data class CadBadge(val xPx: Float, val yPx: Float, val length: Double, val angle: Double)
+
+data class CadLoupe(val xPx: Float, val yPx: Float, val radiusPx: Float)
+
+/** 문자를 놓을 자리(월드 mm). 있으면 문자 입력창을 연다. */
+data class CadTextPrompt(val x: Double, val y: Double, val defaultHeightMm: Double)
+
+data class CadHaptic(val id: Long, val kind: String)
+
+data class CadError(val code: String, val message: String, val field: String?, val id: Long = 0)
+
+data class HudState(
+    val revision: Long = 0,
+    val solid: Boolean = false,
+    val tool: CadTool = CadTool.Select,
+    val cursor: CadCursor? = null,
+    val snap: SnapKind? = null,
+    val enabledSnaps: Set<SnapKind> = emptySet(),
+    val selection: List<Long> = emptyList(),
+    val dimensionValue: String? = null,
+    val heightMm: Double = 18.0,
+    val gridStepMm: Double = DEFAULT_GRID_STEP_MM,
+    val textPrompt: CadTextPrompt? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val haptic: CadHaptic? = null,
+    val lastError: CadError? = null,
+    val docRevision: String = "",
+    val pending: Boolean = false,
+    val badge: CadBadge? = null,
+    val measure: String? = null,
+    val loupe: CadLoupe? = null,
+    val warnings: List<String> = emptyList(),
+) {
+    /** 기준점을 정해 배율 값을 받을 수 있는 상태. */
+    val awaitingScale: Boolean get() = tool == CadTool.Scale && pending
+
+    companion object {
+        const val DEFAULT_GRID_STEP_MM = 10.0
+    }
+}
+
+data class LayerInfo(
+    val id: Long,
+    val name: String,
+    val color: Long,
+    val visible: Boolean,
+    val locked: Boolean,
+)
+
+data class LayerState(val activeId: Long? = null, val layers: List<LayerInfo> = emptyList()) {
+    /** 레이어를 지울 때 형상이 옮겨 갈 곳. 네이티브와 같은 규칙이며 마지막 레이어면 `null`. */
+    fun deletionTarget(id: Long): LayerInfo? {
+        val rest = layers.filter { it.id != id }
+        return rest.firstOrNull { it.id == activeId } ?: rest.firstOrNull { it.id == DEFAULT_LAYER } ?: rest.firstOrNull()
+    }
+
+    private companion object {
+        const val DEFAULT_LAYER = 1L
+    }
+}
+
+/** 모든 문자열 응답의 공통 봉투. */
+data class CadResponse(
+    val ok: Boolean,
+    val revision: Long,
+    val data: JSONObject?,
+    val warnings: List<String>,
+    val error: CadError?,
+)
+
+object CadJson {
+    private const val VERSION = 1
+
+    private fun JSONObject.objectOrNull(key: String): JSONObject? = if (isNull(key)) null else getJSONObject(key)
+
+    private fun JSONObject.stringOrNull(key: String): String? = if (isNull(key)) null else getString(key)
+
+    private fun JSONObject.px(key: String): Float = getDouble(key).toFloat()
+
+    private fun <T> JSONArray.map(read: JSONArray.(Int) -> T): List<T> = List(length()) { read(it) }
+
+    private fun error(json: JSONObject) = CadError(
+        code = json.getString("code"),
+        message = json.getString("message"),
+        field = json.stringOrNull("field"),
+        id = json.optLong("id"),
+    )
+
+    /** 형식이 잘못됐거나 버전이 다른 응답은 예외 대신 실패 응답으로 바꾼다. */
+    fun response(text: String): CadResponse = try {
+        val json = JSONObject(text)
+        val version = json.getInt("version")
+        if (version != VERSION) throw JSONException("지원하지 않는 응답 버전: $version")
+        CadResponse(
+            ok = json.getBoolean("ok"),
+            revision = json.getLong("revision"),
+            data = json.objectOrNull("data"),
+            warnings = json.getJSONArray("warnings").map(JSONArray::getString),
+            error = json.objectOrNull("error")?.let(::error),
+        )
+    } catch (e: JSONException) {
+        CadResponse(false, 0, null, emptyList(), CadError("INTERNAL", e.message.orEmpty(), null))
+    }
+
+    fun hud(text: String): HudState? {
+        val response = response(text)
+        val data = response.data?.takeIf { response.ok } ?: return null
+        return try {
+            HudState(
+                revision = response.revision,
+                solid = data.getString("mode") == "3d",
+                tool = CadTool.of(data.getString("tool")),
+                cursor = data.objectOrNull("cursor")?.run {
+                    CadCursor(getDouble("x"), getDouble("y"), px("xPx"), px("yPx"))
+                },
+                snap = data.objectOrNull("snap")?.let { SnapKind.of(it.getString("kind")) },
+                enabledSnaps = data.getJSONArray("enabledSnaps").map(JSONArray::getString)
+                    .mapNotNull(SnapKind::of).toSet(),
+                selection = data.getJSONArray("selection").map(JSONArray::getLong),
+                dimensionValue = data.objectOrNull("dimension")?.getString("value"),
+                heightMm = data.getDouble("heightMm"),
+                // v1.0 응답에는 아래 두 키가 없다.
+                gridStepMm = data.optDouble("gridStepMm", HudState.DEFAULT_GRID_STEP_MM),
+                textPrompt = data.objectOrNull("textPrompt")?.run {
+                    CadTextPrompt(getDouble("x"), getDouble("y"), getDouble("defaultHeightMm"))
+                },
+                canUndo = data.getBoolean("canUndo"),
+                canRedo = data.getBoolean("canRedo"),
+                haptic = data.objectOrNull("haptic")?.run { CadHaptic(getLong("id"), getString("kind")) },
+                lastError = data.objectOrNull("lastError")?.let(::error),
+                docRevision = data.optString("docRevision"),
+                pending = data.optBoolean("pending"),
+                badge = data.objectOrNull("badge")?.run {
+                    CadBadge(px("xPx"), px("yPx"), getDouble("length"), getDouble("angle"))
+                },
+                measure = data.objectOrNull("measure")?.getString("text"),
+                loupe = data.objectOrNull("loupe")?.run { CadLoupe(px("xPx"), px("yPx"), px("radiusPx")) },
+                warnings = response.warnings,
+            )
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
+    fun layers(text: String): LayerState? {
+        val response = response(text)
+        val data = response.data?.takeIf { response.ok } ?: return null
+        return try {
+            LayerState(
+                activeId = if (data.isNull("activeId")) null else data.getLong("activeId"),
+                layers = data.getJSONArray("layers").map(JSONArray::getJSONObject).map {
+                    LayerInfo(
+                        id = it.getLong("id"),
+                        name = it.getString("name"),
+                        color = 0xFF000000 or it.getString("color").removePrefix("#").toLong(16),
+                        visible = it.getBoolean("visible"),
+                        locked = it.getBoolean("locked"),
+                    )
+                },
+            )
+        } catch (_: JSONException) {
+            null
+        } catch (_: NumberFormatException) {
+            null
+        }
+    }
+}

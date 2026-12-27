@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <title>dodoCAD · Do + CAD</title>
+  <path class="frame" fill="none" stroke="#DCEAFA" stroke-width="5" stroke-linejoin="round" d="M39 37.5H43C49 37.5 53 41.5 53 47.5S49 57.5 43 57.5H33.5V43"/>
+  <path class="corner" fill="#71CEFF" d="M31 35H36V40H31Z"/>
+  <path class="guide" fill="none" stroke="#71CEFF" stroke-width="1.5" stroke-linejoin="round" d="M59 36H76M59 33.5V38.5M76 33.5V38.5"/>
+  <path class="ring" fill="none" stroke="#50E4CF" stroke-width="4.5" stroke-linejoin="round" d="M68 42.25A7.75 7.75 0 1 1 68 57.75A7.75 7.75 0 1 1 68 42.25Z"/>
+  <path class="core" fill="#50E4CF" d="M68 47.5A2.5 2.5 0 1 1 68 52.5A2.5 2.5 0 1 1 68 47.5Z"/>
+  <path class="letters" fill="none" stroke="#DCEAFA" stroke-width="2.6" stroke-linejoin="round" d="M46 65H40L38 67V71L40 73H46M49 74L53 65H55L59 74M50.5 71H57.5M63 65H68L70 67V71L68 73H63Z"/>
+  <path class="bars" fill="none" stroke="#71CEFF" stroke-width="2" stroke-linejoin="round" d="M31 69H34M74 69H77"/>
+</svg>

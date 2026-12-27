@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dodoCAD v0.4 · 설계 스튜디오</title>
+<link rel="stylesheet" href="styles.css">
+<header><strong><svg id="brand" aria-hidden="true" viewBox="28 28 52 52">
+  <path class="frame" fill="none" stroke="#DCEAFA" stroke-width="5" stroke-linejoin="round" d="M39 37.5H43C49 37.5 53 41.5 53 47.5S49 57.5 43 57.5H33.5V43"/>
+  <path class="corner" fill="#71CEFF" d="M31 35H36V40H31Z"/>
+  <path class="guide" fill="none" stroke="#71CEFF" stroke-width="1.5" stroke-linejoin="round" d="M59 36H76M59 33.5V38.5M76 33.5V38.5"/>
+  <path class="ring" fill="none" stroke="#50E4CF" stroke-width="4.5" stroke-linejoin="round" d="M68 42.25A7.75 7.75 0 1 1 68 57.75A7.75 7.75 0 1 1 68 42.25Z"/>
+  <path class="core" fill="#50E4CF" d="M68 47.5A2.5 2.5 0 1 1 68 52.5A2.5 2.5 0 1 1 68 47.5Z"/>
+  <path class="letters" fill="none" stroke="#DCEAFA" stroke-width="2.6" stroke-linejoin="round" d="M46 65H40L38 67V71L40 73H46M49 74L53 65H55L59 74M50.5 71H57.5M63 65H68L70 67V71L68 73H63Z"/>
+  <path class="bars" fill="none" stroke="#71CEFF" stroke-width="2" stroke-linejoin="round" d="M31 69H34M74 69H77"/>
+</svg>dodoCAD</strong>
+<button id="previewMotion"><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4L20 12L6 20Z"/></svg>모션 미리보기</button>
+<nav id="devices"></nav></header>
+<main id="frame" class="tablet">
+<section id="top" aria-label="스튜디오 바"></section>
+<nav id="tabs" aria-label="도구 그룹"></nav><section id="tools" aria-label="도구"></section>
+<div id="view">
+<canvas aria-label="브래킷 설계 캔버스"></canvas>
+<div id="hint" role="status"></div><div id="rail"></div>
+<button id="coords" title="치수 입력"></button>
+<label id="height" hidden><span>높이</span> <input type="range" min="1" max="65" value="18" step="0.01"><output>18.00 mm</output></label>
+<aside id="panel" hidden></aside>
+</div>
+<aside id="dock" aria-label="인스펙터" hidden></aside>
+<button id="launch" hidden aria-label="실행 모션 건너뛰기">
+  <span class="blueprint"></span>
+  <span class="signature"><span class="wordmark">dodoCAD</span></span>
+</button>
+</main>
+<footer id="help"></footer>
+<dialog id="editor" aria-labelledby="heading">
+<form id="entry">
+<h2 id="heading"></h2>
+<p id="detail"></p>
+<div id="inputs"></div>
+<p id="error" role="alert"></p>
+<div class="actions"><button type="button" id="cancel">취소</button><button id="apply">확인</button></div>
+</form>
+</dialog>
+<script src="app.js"></script>
+</html>

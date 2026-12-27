@@ -1,0 +1,21 @@
+[package]
+name = "dodo-render"
+description = "dodoCAD wgpu 2D/3D 렌더러"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dodo-core.workspace = true
+glam.workspace = true
+thiserror.workspace = true
+wgpu = "31"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+ab_glyph = "0.2"
+epaint_default_fonts = "0.38"
+log = "0.4"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

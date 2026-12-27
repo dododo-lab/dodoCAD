@@ -1,0 +1,1580 @@
+//! 도구·입력·치수·시점을 관리하는 편집 세션. 스레드와 GPU를 알지 못한다.
+
+use crate::protocol::{Action, ApiError, ErrorCode, Pointer, TouchEvent};
+use dodo_core::document::{layers, parse_hex};
+use dodo_core::geom::{left, norm_angle, path_area, unit};
+use dodo_core::snap::PointerOffset;
+use dodo_core::{
+    BoxMode, Camera2D, Camera3D, Command, DimensionKind, Document, Editor, EntityId, Geometry, LayerId, Mesh,
+    PolyVertex, Seg, Similarity, SnapHit, SnapKind, SnapQuery, SnapSettings, Vec2, dxf_io, edit, extrude, json_io,
+    pdf_io, sample, stl,
+};
+use dodo_render::{Cursor, Frame, Loupe, Overlay, Scene2D, Scene3D, SelectionBox};
+use serde_json::{Value, json};
+
+type ApiResult<T = ()> = Result<T, ApiError>;
+
+const SLOP_DP: f64 = 8.0;
+const SNAP_ENTER_DP: f64 = 14.0;
+const SNAP_EXIT_DP: f64 = 20.0;
+const PICK_DP: f64 = 16.0;
+const LOUPE_DP: f64 = 104.0;
+const LOUPE_ZOOM: f64 = 2.5;
+const LOUPE_DWELL_NS: i64 = 300_000_000;
+const HAPTIC_INTERVAL_NS: i64 = 80_000_000;
+/// 이 간격 안에서 이어진 높이 변경은 한 번의 드래그로 보고 이력 하나로 묶는다.
+const HEIGHT_DRAG_NS: i64 = 500_000_000;
+/// 미리보기 비용을 제한한다.
+const MAX_PREVIEW_ENTITIES: usize = 200;
+const MAX_PLAN_FILL_ENTITIES: usize = 5_000;
+/// 배율 드래그의 시작점은 기준점에서 이만큼 떨어져야 비율이 안정적이다.
+const SCALE_START_DP: f64 = 4.0;
+const DEFAULT_TEXT_HEIGHT_MM: f64 = 5.0;
+/// 스크롤 한 칸의 배율은 `exp(SCROLL_ZOOM)`이다.
+const SCROLL_ZOOM: f64 = 0.15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Line,
+    Polyline,
+    Circle,
+    Arc,
+    Rectangle,
+    Text,
+    Move,
+    Copy,
+    Rotate,
+    Scale,
+    Mirror,
+    Offset,
+    Trim,
+    Fillet,
+    Delete,
+    Distance,
+    Angle,
+    Radius,
+    Area,
+    Extrude,
+    Orbit,
+    Fit,
+}
+
+impl Tool {
+    const ALL: [(Self, &'static str); 23] = [
+        (Self::Select, "select"),
+        (Self::Line, "line"),
+        (Self::Polyline, "polyline"),
+        (Self::Circle, "circle"),
+        (Self::Arc, "arc"),
+        (Self::Rectangle, "rectangle"),
+        (Self::Text, "text"),
+        (Self::Move, "move"),
+        (Self::Copy, "copy"),
+        (Self::Rotate, "rotate"),
+        (Self::Scale, "scale"),
+        (Self::Mirror, "mirror"),
+        (Self::Offset, "offset"),
+        (Self::Trim, "trim"),
+        (Self::Fillet, "fillet"),
+        (Self::Delete, "delete"),
+        (Self::Distance, "distance"),
+        (Self::Angle, "angle"),
+        (Self::Radius, "radius"),
+        (Self::Area, "area"),
+        (Self::Extrude, "extrude"),
+        (Self::Orbit, "orbit"),
+        (Self::Fit, "fit"),
+    ];
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(t, _)| *t == self).map_or("select", |(_, n)| n)
+    }
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, n)| *n == name).map(|(t, _)| *t)
+    }
+    fn is_solid(self) -> bool {
+        matches!(self, Self::Extrude | Self::Orbit)
+    }
+    fn draws(self) -> bool {
+        matches!(self, Self::Line | Self::Polyline | Self::Circle | Self::Arc | Self::Rectangle | Self::Text)
+    }
+    /// 점을 지정하는 도구. 나머지는 형상을 고른다.
+    fn takes_points(self) -> bool {
+        self.draws() || self.transforms() || matches!(self, Self::Move | Self::Copy | Self::Rotate | Self::Distance)
+    }
+    /// 선택이 없으면 먼저 형상을 고르게 하는 변환 도구.
+    fn transforms(self) -> bool {
+        matches!(self, Self::Scale | Self::Mirror)
+    }
+    fn needs_selection(self) -> bool {
+        matches!(self, Self::Move | Self::Copy | Self::Rotate)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Plan,
+    Solid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Gesture {
+    Idle,
+    Press {
+        id: i32,
+        start: Vec2,
+        last: Vec2,
+        moved: bool,
+        pen: bool,
+    },
+    /// 두 손가락 탐색.
+    Navigate {
+        mid: Vec2,
+        distance: f64,
+        angle: f64,
+    },
+    /// 우클릭·중클릭·펜 배럴을 누른 채 끄는 탐색. 버튼을 먼저 놓아도 뗄 때까지 확정하지 않는다.
+    ButtonDrag {
+        id: i32,
+        last: Vec2,
+    },
+    /// 탐색이 끝난 뒤 남은 손가락이 점을 찍지 못하게 모두 뗄 때까지 무시한다.
+    Blocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Aim {
+    px: Vec2,
+    touch_px: Option<Vec2>,
+    /// 스냅과 구속을 적용한 월드 좌표.
+    point: Vec2,
+    snap: Option<SnapHit>,
+    candidates: usize,
+    still_since_ns: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastEdit {
+    Line(EntityId),
+    Circle(EntityId),
+}
+
+struct Haptic {
+    id: u64,
+    kind: &'static str,
+    time_ns: i64,
+}
+
+struct Solid {
+    /// (문서, 이력 위치). 같으면 다시 계산하지 않는다.
+    key: (u64, u64),
+    /// 도면 전체가 유효한 단면이 아니어서 참고한 선택. 전체를 썼으면 `None`.
+    selection: Option<Vec<EntityId>>,
+    revision: u64,
+    result: Result<Mesh, ApiError>,
+}
+
+pub struct Session {
+    editor: Editor,
+    mode: Mode,
+    tool: Tool,
+    /// 3D로 들어가기 전 2D 도구. 복귀할 때 되살린다.
+    plan_tool: Tool,
+    snaps: SnapSettings,
+    viewport: Vec2,
+    density: f64,
+    /// 상하 도구 막대가 표면 위에 겹치는지. 태블릿 3열 배치에서는 막대가 표면 밖에 있다.
+    bars_overlay: bool,
+    fitted: bool,
+    camera_3d: Option<Camera3D>,
+    solid: Option<Solid>,
+    gesture: Gesture,
+    offset: PointerOffset,
+    aim: Option<Aim>,
+    hover: Option<EntityId>,
+    selection_box: Option<SelectionBox>,
+    loupe: Option<Loupe>,
+    /// 진행 중인 명령의 확정점.
+    points: Vec<Vec2>,
+    /// 진행 중인 명령이 고른 형상과 위치.
+    picks: Vec<(EntityId, Vec2)>,
+    /// 문자를 놓을 자리. 있으면 화면이 문자 입력창을 연다.
+    text_prompt: Option<Vec2>,
+    /// 배율 드래그를 시작한 점.
+    scale_start: Option<Vec2>,
+    length: Option<f64>,
+    angle_lock: Option<f64>,
+    last_edit: Option<LastEdit>,
+    measure: Option<Value>,
+    haptic: Option<Haptic>,
+    last_error: Option<(u64, ApiError)>,
+    warnings: Vec<String>,
+    /// 문서를 통째로 바꿀 때마다 증가해 이전 문서의 이력 위치와 구분한다.
+    document_serial: u64,
+    revision: u64,
+    counter: u64,
+    now_ns: i64,
+    last_height_ns: Option<i64>,
+    render_needed: bool,
+}
+
+impl Session {
+    pub fn new(density: f64) -> Self {
+        Self {
+            editor: Editor::new(sample::bracket()),
+            mode: Mode::Plan,
+            tool: Tool::Select,
+            plan_tool: Tool::Select,
+            snaps: SnapSettings::default(),
+            viewport: Vec2::ZERO,
+            density: if density.is_finite() && density > 0.0 { density } else { 1.0 },
+            bars_overlay: true,
+            fitted: false,
+            camera_3d: None,
+            solid: None,
+            gesture: Gesture::Idle,
+            offset: PointerOffset::default(),
+            aim: None,
+            hover: None,
+            selection_box: None,
+            loupe: None,
+            points: vec![],
+            picks: vec![],
+            text_prompt: None,
+            scale_start: None,
+            length: None,
+            angle_lock: None,
+            last_edit: None,
+            measure: None,
+            haptic: None,
+            last_error: None,
+            warnings: vec![],
+            document_serial: 1,
+            revision: 1,
+            counter: 0,
+            now_ns: 0,
+            last_height_ns: None,
+            render_needed: true,
+        }
+    }
+
+    // ── 상태 조회 ──────────────────────────────────────────────
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn doc(&self) -> &Document {
+        self.editor.doc()
+    }
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+    pub fn take_render_request(&mut self) -> bool {
+        std::mem::take(&mut self.render_needed)
+    }
+    pub fn request_render(&mut self) {
+        self.render_needed = true;
+    }
+    fn touch(&mut self) {
+        self.revision += 1;
+        self.render_needed = true;
+    }
+    fn next_id(&mut self) -> u64 {
+        self.counter += 1;
+        self.counter
+    }
+    fn buzz(&mut self, kind: &'static str) {
+        let id = self.next_id();
+        self.haptic = Some(Haptic { id, kind, time_ns: self.now_ns });
+    }
+
+    /// 명령 결과를 HUD 오류·햅틱에 반영한다.
+    pub fn finish(&mut self, result: ApiResult) -> ApiResult {
+        match &result {
+            Ok(()) => self.last_error = None,
+            Err(e) => {
+                let id = self.next_id();
+                self.last_error = Some((id, e.clone()));
+                self.buzz("reject");
+            }
+        }
+        self.touch();
+        result
+    }
+
+    // ── 화면 ──────────────────────────────────────────────────
+
+    pub fn set_viewport(&mut self, width: u32, height: u32, density: f64) {
+        self.viewport = Vec2::new(f64::from(width), f64::from(height));
+        if density.is_finite() && density > 0.0 {
+            self.density = density;
+        }
+        if !self.fitted && width > 0 && height > 0 {
+            self.fit_plan();
+        }
+        self.reset_pointer();
+        self.touch();
+    }
+
+    /// 상하 도구 막대나 하단 HUD를 뺀 가시 영역에 도면을 맞춘다.
+    fn fit_plan(&mut self) {
+        let height_dp = self.viewport.y / self.density;
+        let (top, bottom) = match self.bars_overlay {
+            false => (0.0, 60.0),
+            true if height_dp < 480.0 => (48.0, 96.0),
+            true => (56.0, 124.0),
+        };
+        let bars = Vec2::new(0.0, ((top + bottom) * self.density).min(self.viewport.y * 0.6));
+        let mut camera = self.doc().fit_camera(self.viewport - bars, 24.0 * self.density);
+        camera.center.y += (top - bottom) * 0.5 * self.density / camera.px_per_mm;
+        *self.editor.camera_mut() = camera;
+        self.fitted = self.viewport.min_element() > 0.0;
+    }
+
+    fn aspect(&self) -> f64 {
+        if self.viewport.y > 0.0 { self.viewport.x / self.viewport.y } else { 1.0 }
+    }
+
+    fn fit(&mut self) {
+        match self.mode {
+            Mode::Plan => self.fit_plan(),
+            Mode::Solid => {
+                self.camera_3d = None;
+                self.ensure_camera_3d();
+            }
+        }
+    }
+
+    fn ensure_camera_3d(&mut self) {
+        if self.camera_3d.is_none() {
+            let aspect = self.aspect();
+            let bounds = self.solid().result.as_ref().ok().and_then(Mesh::bounds);
+            self.camera_3d = bounds.map(|(lo, hi)| Camera3D::fit(lo, hi, aspect));
+        }
+    }
+
+    fn world(&self, px: Vec2) -> Vec2 {
+        self.doc().camera.screen_to_world(px, self.viewport)
+    }
+    /// dp를 현재 배율의 mm로 바꾼다.
+    fn mm(&self, dp: f64) -> f64 {
+        dp * self.density / self.doc().camera.px_per_mm
+    }
+
+    /// 도면 전체를 돌출한다. 열린 선 등으로 전체가 유효하지 않으면 선택한 형상만 시도한다.
+    fn solid(&mut self) -> &Solid {
+        let key = (self.document_serial, self.editor.history().position());
+        let selection = self.editor.selection();
+        let fresh = self
+            .solid
+            .as_ref()
+            .is_some_and(|s| s.key == key && s.selection.as_deref().is_none_or(|used| used == selection));
+        if !fresh {
+            let doc = self.editor.doc();
+            let whole = extrude::extrude_document(doc, None).map_err(ApiError::from);
+            let (selection, result) = match whole {
+                Ok(mesh) => (None, Ok(mesh)),
+                Err(e) => {
+                    let selected = extrude::extrude_document(doc, Some(selection)).map_err(|_| e);
+                    (Some(selection.to_vec()), selected)
+                }
+            };
+            let revision = self.next_id();
+            self.solid = Some(Solid { key, selection, revision, result });
+        }
+        self.solid.as_ref().expect("바로 위에서 채웠다")
+    }
+
+    /// 현재 상태를 렌더할 장면을 만들어 넘긴다.
+    pub fn with_frame<R>(&mut self, draw: impl FnOnce(&Frame) -> R) -> R {
+        match self.mode {
+            Mode::Plan => {
+                if self.doc().entities().len() <= MAX_PLAN_FILL_ENTITIES {
+                    self.solid();
+                }
+                let overlay = self.overlay();
+                let doc = self.editor.doc();
+                draw(&Frame::Plan(Scene2D {
+                    doc,
+                    camera: doc.camera,
+                    selection: self.editor.selection(),
+                    overlay: &overlay,
+                    profile: self.solid.as_ref().and_then(|s| s.result.as_ref().ok()),
+                    show_grid: true,
+                    density: self.density,
+                }))
+            }
+            Mode::Solid => {
+                self.ensure_camera_3d();
+                let camera = self.camera_3d;
+                let (density, grid_step_mm) = (self.density, self.doc().grid_step_mm());
+                let solid = self.solid();
+                match (&solid.result, camera) {
+                    (Ok(mesh), Some(camera)) => draw(&Frame::Solid(Scene3D {
+                        mesh,
+                        mesh_revision: solid.revision,
+                        camera,
+                        grid_step_mm,
+                        show_grid: true,
+                        density,
+                    })),
+                    _ => draw(&Frame::Empty),
+                }
+            }
+        }
+    }
+
+    /// 프레임 시각을 알려 정지 시간으로 여는 루페를 갱신한다.
+    pub fn tick(&mut self, frame_ns: i64) {
+        self.now_ns = self.now_ns.max(frame_ns);
+        self.update_loupe();
+    }
+
+    // ── 명령 ──────────────────────────────────────────────────
+
+    pub fn set_tool(&mut self, name: &str) -> ApiResult {
+        let tool = Tool::parse(name)
+            .ok_or_else(|| ApiError::new(ErrorCode::InvalidEvent, format!("알 수 없는 도구입니다: {name}")))?;
+        let finished = self.finish_polyline();
+        self.reset_command();
+        finished?;
+        if tool == Tool::Fit {
+            self.fit();
+            return Ok(());
+        }
+        if tool == Tool::Delete && !self.editor.selection().is_empty() {
+            let ids = self.editor.selection().to_vec();
+            self.editor.execute(Command::Delete { ids })?;
+            self.tool = Tool::Select;
+            self.buzz("delete");
+            return Ok(());
+        }
+        if tool.is_solid() != (self.mode == Mode::Solid) {
+            self.switch_mode(if tool.is_solid() { Mode::Solid } else { Mode::Plan });
+        }
+        // 선택 도구를 다시 고르면 선택을 해제한다(뒤로 가기의 '선택 해제' 단계).
+        if tool.draws() || (tool == Tool::Select && self.tool == Tool::Select) {
+            self.editor.select([]);
+        }
+        if self.tool != tool {
+            self.tool = tool;
+            self.buzz("tool");
+        }
+        if self.mode == Mode::Solid {
+            self.solid().result.as_ref().map(|_| ()).map_err(Clone::clone)?;
+        }
+        if tool.needs_selection() && self.editor.selection().is_empty() {
+            return Err(ApiError::new(ErrorCode::NotFound, "먼저 형상을 선택하세요"));
+        }
+        Ok(())
+    }
+
+    /// `barsOverlay`·`barsOutside`는 계약의 `2d|3d`에 더한 확장이다. 모드는 그대로 두고 막대의 배치만 알린다.
+    pub fn set_view_mode(&mut self, name: &str) -> ApiResult {
+        let mode = match name {
+            "barsOverlay" | "barsOutside" => {
+                self.bars_overlay = name == "barsOverlay";
+                return Ok(());
+            }
+            "2d" => Mode::Plan,
+            "3d" => Mode::Solid,
+            _ => return Err(ApiError::new(ErrorCode::InvalidEvent, format!("알 수 없는 보기입니다: {name}"))),
+        };
+        if mode == self.mode {
+            return Ok(());
+        }
+        let finished = self.finish_polyline();
+        self.reset_command();
+        self.switch_mode(mode);
+        self.tool = if mode == Mode::Solid { Tool::Orbit } else { self.plan_tool };
+        finished?;
+        if mode == Mode::Solid {
+            self.solid().result.as_ref().map(|_| ()).map_err(Clone::clone)?;
+        }
+        Ok(())
+    }
+
+    fn switch_mode(&mut self, mode: Mode) {
+        if mode == Mode::Solid {
+            self.plan_tool = self.tool;
+        }
+        self.mode = mode;
+    }
+
+    pub fn toggle_snap(&mut self, name: &str, enabled: bool) -> ApiResult {
+        let kind = SnapKind::parse(name)
+            .ok_or_else(|| ApiError::new(ErrorCode::InvalidEvent, format!("알 수 없는 스냅입니다: {name}")))?;
+        self.snaps.set(kind, enabled);
+        Ok(())
+    }
+
+    pub fn undo(&mut self) -> ApiResult {
+        self.reset_command();
+        self.last_height_ns = None;
+        self.editor.undo();
+        Ok(())
+    }
+
+    pub fn redo(&mut self) -> ApiResult {
+        self.reset_command();
+        self.last_height_ns = None;
+        self.editor.redo();
+        Ok(())
+    }
+
+    /// `active`는 계약의 `visible|locked`에 더한 확장이다. 켜기만 지원한다.
+    pub fn toggle_layer(&mut self, id: i64, property: &str, enabled: bool) -> ApiResult<bool> {
+        let layer = layer_id(id)?;
+        let command = match property {
+            "visible" => Command::SetLayerVisible { layer, visible: enabled },
+            "locked" => Command::SetLayerLocked { layer, locked: enabled },
+            "active" if enabled => Command::SetActiveLayer { layer },
+            _ => {
+                return Err(ApiError {
+                    code: ErrorCode::InvalidEvent,
+                    message: format!("알 수 없는 레이어 속성입니다: {property}"),
+                    field: Some("property".into()),
+                });
+            }
+        };
+        let before = self.editor.history().position();
+        self.editor.execute(command)?;
+        self.reset_command();
+        Ok(self.editor.history().position() != before)
+    }
+
+    /// 새 레이어를 만들고 활성화한다.
+    pub fn add_layer(&mut self, name: &str, color_hex: &str) -> ApiResult<bool> {
+        parse_hex(color_hex).ok_or_else(|| ApiError::field("colorHex", "색상은 #RRGGBB 형식이어야 합니다"))?;
+        self.editor.add_layer(name, color_hex).map_err(|e| ApiError { field: Some("name".into()), ..e.into() })?;
+        self.reset_command();
+        self.buzz("confirm");
+        Ok(true)
+    }
+
+    /// 레이어를 지우고 소속 형상을 남은 레이어로 옮긴다.
+    pub fn delete_layer(&mut self, id: i64) -> ApiResult<bool> {
+        self.editor.delete_layer(layer_id(id)?).map_err(|e| ApiError { field: Some("layerId".into()), ..e.into() })?;
+        self.reset_command();
+        self.buzz("delete");
+        Ok(true)
+    }
+
+    /// 스냅과 2D·3D 격자가 함께 쓰는 간격을 바꾼다. 진행 중인 명령은 유지하고 스냅 후보만 비운다.
+    pub fn set_grid_step(&mut self, mm: f64) -> ApiResult<bool> {
+        let changed =
+            self.editor.set_grid_step(mm).map_err(|e| ApiError { field: Some("stepMm".into()), ..e.into() })?;
+        if changed {
+            self.reset_pointer();
+            self.buzz("tool");
+        }
+        Ok(changed)
+    }
+
+    /// 지정해 둔 자리에 문자를 놓는다. 실패하면 자리를 유지해 다시 입력할 수 있게 한다.
+    pub fn submit_text(&mut self, content: &str, height_mm: f64, rotation_deg: f64) -> ApiResult {
+        let position = self
+            .text_prompt
+            .ok_or_else(|| ApiError::new(ErrorCode::InvalidEvent, "문자를 놓을 위치를 먼저 지정하세요"))?;
+        if content.trim().is_empty() {
+            return Err(ApiError::field("content", "내용을 입력하세요"));
+        }
+        if !(height_mm.is_finite() && height_mm > 0.0) {
+            return Err(ApiError::field("heightMm", "글자 높이는 양수여야 합니다"));
+        }
+        if !rotation_deg.is_finite() {
+            return Err(ApiError::field("rotationDeg", "회전 각도를 확인하세요"));
+        }
+        let content = content.replace("\r\n", "\n").replace('\r', "\n");
+        self.draw(None, Geometry::Text { position, height: height_mm, rotation: rotation_deg.to_radians(), content })?;
+        self.text_prompt = None;
+        Ok(())
+    }
+
+    fn reset_command(&mut self) {
+        self.points.clear();
+        self.picks.clear();
+        self.text_prompt = None;
+        self.length = None;
+        self.angle_lock = None;
+        self.last_edit = None;
+        self.measure = None;
+        self.reset_pointer();
+    }
+
+    fn reset_pointer(&mut self) {
+        self.aim = None;
+        self.scale_start = None;
+        self.hover = None;
+        self.selection_box = None;
+        self.loupe = None;
+        if self.gesture != Gesture::Idle {
+            self.gesture = Gesture::Blocked;
+        }
+    }
+
+    // ── 파일 ──────────────────────────────────────────────────
+
+    fn open(&mut self, doc: Document, keep_camera: bool) {
+        self.editor = Editor::new(doc);
+        self.document_serial += 1;
+        self.reset_command();
+        self.camera_3d = None;
+        self.solid = None;
+        self.last_height_ns = None;
+        self.fitted = keep_camera;
+        if !keep_camera && self.viewport.min_element() > 0.0 {
+            self.fit_plan();
+        }
+        if self.mode == Mode::Solid {
+            self.mode = Mode::Plan;
+            self.tool = Tool::Select;
+        }
+    }
+
+    pub fn import_dxf(&mut self, data: &[u8]) -> ApiResult {
+        let (mut doc, warnings) = dxf_io::import(data, "DXF 도면")?;
+        // DXF에는 간격이 없으므로 쓰던 값을 이어 간다.
+        doc.set_grid_step(self.doc().grid_step_mm())?;
+        self.open(doc, false);
+        self.warnings = warnings;
+        Ok(())
+    }
+    pub fn export_dxf(&mut self) -> ApiResult<Vec<u8>> {
+        let (bytes, warnings) = dxf_io::export(self.doc())?;
+        self.warnings = warnings;
+        Ok(bytes)
+    }
+    pub fn export_stl(&mut self) -> ApiResult<Vec<u8>> {
+        let bytes = self.solid().result.as_ref().map(stl::to_binary).map_err(Clone::clone)?;
+        self.warnings = vec!["STL에는 단위 정보가 없습니다. 좌표는 mm입니다".into()];
+        Ok(bytes)
+    }
+    pub fn export_pdf(&mut self) -> ApiResult<Vec<u8>> {
+        let (bytes, warnings) = pdf_io::export(self.doc())?;
+        self.warnings = warnings;
+        Ok(bytes)
+    }
+    pub fn export_document(&mut self) -> ApiResult<Vec<u8>> {
+        Ok(json_io::save(self.doc())?)
+    }
+    pub fn import_document(&mut self, data: &[u8]) -> ApiResult {
+        let doc = json_io::load(data)?;
+        // 저장된 배율은 다른 화면 크기에서 만든 것일 수 있어 도면이 보일 때만 유지한다.
+        let visible = self.viewport.min_element() > 0.0
+            && doc.bounds().is_some_and(|b| b.intersects(doc.camera.visible_area(self.viewport, 0.0)));
+        self.open(doc, visible);
+        self.warnings.clear();
+        Ok(())
+    }
+
+    // ── 터치 ──────────────────────────────────────────────────
+
+    pub fn touch_event(&mut self, e: &TouchEvent) -> ApiResult {
+        self.now_ns = self.now_ns.max(e.time_ns);
+        // 펜을 쓰는 동안 손바닥과 손가락은 무시한다.
+        let pen_down = matches!(self.gesture, Gesture::Press { pen: true, .. } | Gesture::ButtonDrag { .. });
+        let find = |id: i32| e.pointers.iter().find(|p| p.id == id);
+        // 획 도중 탐색 버튼을 누르면 미확정 획을 버리고 탐색으로 바꾼다.
+        if let Gesture::Press { id, .. } = self.gesture
+            && matches!(e.action, Action::Move | Action::PointerUp | Action::Up)
+            && let Some(p) = find(id).filter(|p| e.navigates(p))
+        {
+            self.begin(p, e);
+        }
+        let changed = find(e.changed_id);
+        match e.action {
+            Action::Down => {
+                self.gesture = Gesture::Idle;
+                if let Some(p) = changed.or(e.pointers.first()) {
+                    self.begin(p, e);
+                }
+            }
+            Action::PointerDown => match changed {
+                Some(p) if p.tool.is_pen() => {
+                    self.cancel_transient();
+                    self.begin(p, e);
+                }
+                _ if pen_down => {}
+                _ => {
+                    self.cancel_transient();
+                    self.gesture = navigation(&e.pointers).unwrap_or(Gesture::Blocked);
+                }
+            },
+            Action::Move => match self.gesture {
+                Gesture::Press { id, .. } => {
+                    if let Some(p) = find(id) {
+                        self.drag(p, e.time_ns);
+                    }
+                }
+                Gesture::Navigate { .. } => self.navigate(&e.pointers),
+                Gesture::ButtonDrag { id, last } => {
+                    if let Some(p) = find(id) {
+                        let px = Vec2::new(p.x_px, p.y_px);
+                        self.gesture = Gesture::ButtonDrag { id, last: px };
+                        if e.navigates(p) {
+                            self.pan_or_orbit(px - last);
+                        }
+                    }
+                }
+                Gesture::Idle | Gesture::Blocked => {}
+            },
+            Action::PointerUp | Action::Up => {
+                let mut result = Ok(());
+                if let Gesture::Press { id, .. } = self.gesture {
+                    if id == e.changed_id || e.action == Action::Up {
+                        if let Some(p) = find(id) {
+                            result = self.release(p, e.time_ns);
+                        }
+                        self.gesture = Gesture::Blocked;
+                    }
+                } else if !matches!(self.gesture, Gesture::ButtonDrag { id, .. } if id != e.changed_id) {
+                    self.gesture = Gesture::Blocked;
+                }
+                if e.action == Action::Up {
+                    self.gesture = Gesture::Idle;
+                }
+                return result;
+            }
+            Action::Cancel => {
+                self.cancel_transient();
+                self.gesture = Gesture::Idle;
+            }
+            Action::Hover => {
+                if self.gesture == Gesture::Idle
+                    && self.mode == Mode::Plan
+                    && let Some(p) = e.pointers.first().filter(|p| p.tool.is_precise())
+                {
+                    self.aim_at(p, e.time_ns);
+                }
+            }
+            Action::Scroll => {
+                if let Some(p) = e.pointers.first() {
+                    self.scroll(p, e.scroll_y, e.time_ns);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 누른 버튼에 따라 획이나 버튼 탐색을 시작한다.
+    fn begin(&mut self, p: &Pointer, e: &TouchEvent) {
+        if e.navigates(p) {
+            self.cancel_transient();
+            self.gesture = Gesture::ButtonDrag { id: p.id, last: Vec2::new(p.x_px, p.y_px) };
+        } else {
+            self.press(p, e.time_ns);
+        }
+    }
+
+    fn pan_or_orbit(&mut self, delta: Vec2) {
+        match self.mode {
+            Mode::Plan => self.editor.camera_mut().pan_px(delta),
+            Mode::Solid => self.orbit_px(delta),
+        }
+    }
+
+    fn orbit_px(&mut self, delta: Vec2) {
+        if let Some(c) = &mut self.camera_3d {
+            let d = delta / self.density;
+            c.orbit(-d.x * 0.012, d.y * 0.01);
+        }
+    }
+
+    /// 커서 아래의 점을 고정한 채 확대·축소한다. 획 도중에는 시작점이 어긋나지 않게 무시한다.
+    fn scroll(&mut self, p: &Pointer, amount: f64, time_ns: i64) {
+        if amount == 0.0 || self.viewport.min_element() <= 0.0 || matches!(self.gesture, Gesture::Press { .. }) {
+            return;
+        }
+        let px = Vec2::new(p.x_px, p.y_px);
+        // 지수가 넘쳐도 카메라의 배율 한계까지는 움직이게 한다.
+        let factor = (SCROLL_ZOOM * amount).clamp(-50.0, 50.0).exp();
+        let viewport = self.viewport;
+        match self.mode {
+            Mode::Plan => {
+                self.editor.camera_mut().zoom_at(px, factor, viewport);
+                // 스냅 반경은 화면 거리라 배율이 바뀌면 후보도 다시 찾는다.
+                if self.aim.is_some() && p.tool.is_precise() {
+                    self.aim_at(p, time_ns);
+                }
+            }
+            Mode::Solid => {
+                self.ensure_camera_3d();
+                if let Some(c) = &mut self.camera_3d {
+                    c.zoom_at(px, factor, viewport);
+                }
+            }
+        }
+    }
+
+    /// 확정하지 않은 입력만 버린다. 이미 찍은 점은 유지한다.
+    fn cancel_transient(&mut self) {
+        self.aim = None;
+        self.scale_start = None;
+        self.hover = None;
+        self.selection_box = None;
+        self.loupe = None;
+    }
+
+    fn press(&mut self, p: &Pointer, time_ns: i64) {
+        let px = Vec2::new(p.x_px, p.y_px);
+        self.gesture = Gesture::Press { id: p.id, start: px, last: px, moved: false, pen: p.tool.is_pen() };
+        self.last_edit = None;
+        if self.mode == Mode::Plan && self.tool != Tool::Select {
+            self.aim_at(p, time_ns);
+            if let (Tool::Scale, Some(&base), Some(a)) = (self.tool, self.points.last(), self.aim) {
+                // 기준점을 눌렀는데 가까운 형상에 스냅된 경우도 시작점으로 보지 않는다.
+                let near = [a.point, self.world(a.px)].iter().any(|p| self.near_px(*p, base, SCALE_START_DP));
+                self.scale_start = (!near).then_some(a.point);
+            }
+        }
+    }
+
+    fn drag(&mut self, p: &Pointer, time_ns: i64) {
+        let px = Vec2::new(p.x_px, p.y_px);
+        let Gesture::Press { id, start, last, mut moved, pen } = self.gesture else { return };
+        moved |= px.distance(start) > SLOP_DP * self.density;
+        self.gesture = Gesture::Press { id, start, last: px, moved, pen };
+        match (self.mode, self.tool) {
+            (Mode::Solid, _) => self.orbit_px(px - last),
+            (Mode::Plan, Tool::Select) => {
+                self.selection_box = moved.then(|| SelectionBox {
+                    start_px: start,
+                    end_px: px,
+                    mode: BoxMode::from_drag(start.x, px.x),
+                });
+            }
+            _ => self.aim_at(p, time_ns),
+        }
+    }
+
+    fn release(&mut self, p: &Pointer, time_ns: i64) -> ApiResult {
+        let px = Vec2::new(p.x_px, p.y_px);
+        let result = match (self.mode, self.tool) {
+            (Mode::Solid, _) => Ok(()),
+            (Mode::Plan, Tool::Select) => {
+                self.drag(p, time_ns);
+                match self.selection_box {
+                    Some(b) => {
+                        let ids = self.doc().box_select(self.world(b.start_px), self.world(b.end_px), b.mode);
+                        self.editor.select(ids);
+                    }
+                    None => match self.doc().hit_test(self.world(px), self.mm(PICK_DP)) {
+                        Some(id) => self.editor.toggle_selected(id),
+                        None => self.editor.select([]),
+                    },
+                }
+                Ok(())
+            }
+            _ => {
+                self.aim_at(p, time_ns);
+                // 끌지 않고 뗀 탭은 배율 1의 드래그가 아니라 수치 입력 안내로 이어진다.
+                if !matches!(self.gesture, Gesture::Press { moved: true, .. }) {
+                    self.scale_start = None;
+                }
+                match self.aim {
+                    Some(a) => self.commit(a.point),
+                    None => Ok(()),
+                }
+            }
+        };
+        self.cancel_transient();
+        result
+    }
+
+    fn navigate(&mut self, pointers: &[Pointer]) {
+        let (Gesture::Navigate { mid, distance, angle }, Some(next)) = (self.gesture, navigation(pointers)) else {
+            return;
+        };
+        let Gesture::Navigate { mid: m, distance: d, angle: a } = next else { return };
+        let factor = if distance > 1.0 && d > 1.0 { d / distance } else { 1.0 };
+        let viewport = self.viewport;
+        match self.mode {
+            Mode::Plan => {
+                let c = self.editor.camera_mut();
+                c.pan_px(m - mid);
+                c.zoom_at(m, factor, viewport);
+            }
+            Mode::Solid => {
+                if let Some(c) = &mut self.camera_3d {
+                    c.pan_px(m - mid, viewport.y);
+                    c.zoom(factor);
+                    let twist = norm_angle(a - angle + std::f64::consts::PI) - std::f64::consts::PI;
+                    c.orbit(twist, 0.0);
+                }
+            }
+        }
+        self.gesture = next;
+    }
+
+    /// 포인터 위치에서 스냅·구속을 적용한 조준점을 갱신한다. 손가락 오프셋은 여기서만 적용한다.
+    fn aim_at(&mut self, p: &Pointer, time_ns: i64) {
+        let raw = Vec2::new(p.x_px, p.y_px);
+        let precise = p.tool.is_precise();
+        let px = if precise { raw } else { self.offset.apply(raw, self.density) };
+        let cursor = self.world(px);
+        let previous = self.aim;
+        let mut aim = Aim {
+            px,
+            touch_px: (!precise).then_some(raw),
+            point: cursor,
+            snap: None,
+            candidates: 0,
+            still_since_ns: match previous {
+                Some(a) if a.px.distance(px) <= 2.0 * self.density => a.still_since_ns,
+                _ => time_ns,
+            },
+        };
+        if !self.tool.takes_points() || self.picks_target() {
+            self.hover = self.doc().hit_test(cursor, self.mm(PICK_DP));
+        } else if let (Some(angle), Some(&from)) = (self.angle_lock, self.points.last()) {
+            let dir = unit(angle);
+            aim.point = from + dir * (cursor - from).dot(dir);
+        } else {
+            let result = self.doc().snap(
+                &self.snaps,
+                &SnapQuery {
+                    cursor,
+                    reference: self.points.last().copied(),
+                    px_per_mm: self.doc().camera.px_per_mm,
+                    enter_px: SNAP_ENTER_DP * self.density,
+                    exit_px: SNAP_EXIT_DP * self.density,
+                    previous: previous.and_then(|a| a.snap),
+                },
+            );
+            aim.point = result.point_or(cursor);
+            aim.snap = result.hit;
+            aim.candidates = result.candidates;
+        }
+        // 각도 구속은 점이 계속 움직이므로 종류가 같으면 같은 잠금으로 본다.
+        let target = |s: Option<SnapHit>| {
+            s.map(|h| (h.kind, h.entity, (!matches!(h.kind, SnapKind::Ortho | SnapKind::Polar)).then_some(h.point)))
+        };
+        let now = target(aim.snap);
+        if now.is_some()
+            && now != target(previous.and_then(|a| a.snap))
+            && self.haptic.as_ref().is_none_or(|h| h.kind != "snap" || time_ns - h.time_ns >= HAPTIC_INTERVAL_NS)
+        {
+            self.buzz("snap");
+        }
+        self.aim = Some(aim);
+        self.update_loupe();
+    }
+
+    fn update_loupe(&mut self) {
+        let pressed = matches!(self.gesture, Gesture::Press { .. });
+        let next = self.aim.filter(|a| pressed && self.mode == Mode::Plan && self.show_loupe(a)).map(|a| {
+            let focus_px = self.doc().camera.world_to_screen(a.point, self.viewport);
+            let d = self.density;
+            let half = LOUPE_DP * 0.5 * d;
+            let top = if self.bars_overlay { 56.0 * d } else { 0.0 } + half;
+            // 기본은 포인터 좌상단. 가장자리나 상단 막대와 겹치면 반대 사분면으로 옮긴다.
+            let x = if a.px.x - 76.0 * d - half < 0.0 { 76.0 } else { -76.0 };
+            let y = if a.px.y - 100.0 * d < top { 100.0 } else { -100.0 };
+            Loupe { center_px: a.px + Vec2::new(x, y) * d, focus_px, diameter_px: LOUPE_DP * d, zoom: LOUPE_ZOOM }
+        });
+        if next != self.loupe {
+            self.loupe = next;
+            self.touch();
+        }
+    }
+
+    fn show_loupe(&self, a: &Aim) -> bool {
+        // 이미 열린 루페는 손을 뗄 때까지 유지해 깜박이지 않게 한다.
+        self.loupe.is_some() || a.candidates >= 2 || self.now_ns - a.still_since_ns >= LOUPE_DWELL_NS
+    }
+
+    // ── 도구 동작 ─────────────────────────────────────────────
+
+    fn draw(&mut self, layer: Option<LayerId>, g: Geometry) -> ApiResult<EntityId> {
+        let ids = self.editor.execute(Command::Draw { layer, geometry: vec![g] })?;
+        self.buzz("confirm");
+        Ok(ids[0])
+    }
+
+    /// 치수 레이어. 가져온 도면에는 없을 수 있으므로 이름으로 찾고 없으면 활성 레이어를 쓴다.
+    fn dimension_layer(&self) -> Option<LayerId> {
+        self.doc().layers().iter().find(|l| l.name == "치수").map(|l| l.id).or_else(|| {
+            self.doc().layer(layers::DIMENSION).filter(|_| self.doc().active_layer().is_none()).map(|l| l.id)
+        })
+    }
+
+    fn draw_dimension(&mut self, dimension: DimensionKind) -> ApiResult {
+        let g = Geometry::Dimension { dimension, text: None };
+        let label = g.dimension_label().unwrap_or_default();
+        let layer = self.dimension_layer();
+        self.draw(layer, g)?;
+        self.measure = Some(json!({"kind": self.tool.name(), "text": label}));
+        Ok(())
+    }
+
+    /// 배율·대칭에서 아직 대상 형상을 고르는 단계인지.
+    fn picks_target(&self) -> bool {
+        self.tool.transforms() && self.editor.selection().is_empty()
+    }
+
+    /// 드래그한 거리비. 시작점이 없으면 `None`.
+    fn drag_factor(&self, p: Vec2) -> Option<f64> {
+        let (base, start) = (self.points.last()?, self.scale_start?);
+        Some(base.distance(p) / base.distance(start)).filter(|f| f.is_finite() && *f > 0.0)
+    }
+
+    fn scale_selection(&mut self, center: Vec2, factor: f64) -> ApiResult {
+        let ids = self.editor.selection().to_vec();
+        self.editor.execute(Command::Scale { ids, center, factor })?;
+        self.points.clear();
+        self.buzz("confirm");
+        Ok(())
+    }
+
+    fn near_px(&self, a: Vec2, b: Vec2, dp: f64) -> bool {
+        a.distance(b) <= self.mm(dp)
+    }
+
+    /// 점 하나를 확정한다. 실패하면 이미 찍은 점은 그대로 둔다.
+    fn commit(&mut self, p: Vec2) -> ApiResult {
+        if self.picks_target() {
+            let id = self.pick(p)?;
+            self.editor.select([id]);
+            self.buzz("confirm");
+            return Ok(());
+        }
+        let first = self.points.first().copied();
+        let last = self.points.last().copied();
+        match (self.tool, last) {
+            (Tool::Line, Some(a)) => {
+                let id = self.draw(None, Geometry::Line { a, b: p })?;
+                self.points = vec![p];
+                self.last_edit = Some(LastEdit::Line(id));
+            }
+            (Tool::Polyline, Some(a)) => {
+                let closes = first.is_some_and(|f| self.points.len() >= 3 && self.near_px(p, f, SNAP_ENTER_DP));
+                if closes {
+                    self.draw_polyline(true)?;
+                } else if self.near_px(p, a, SLOP_DP) {
+                    self.finish_polyline()?;
+                } else {
+                    self.points.push(p);
+                    self.buzz("confirm");
+                }
+            }
+            (Tool::Circle, Some(center)) => {
+                let id = self.draw(None, Geometry::Circle { center, radius: center.distance(p) })?;
+                self.points.clear();
+                self.last_edit = Some(LastEdit::Circle(id));
+            }
+            (Tool::Arc, Some(mid)) if self.points.len() == 2 => {
+                let g = Geometry::arc_through(self.points[0], mid, p)?;
+                self.draw(None, g)?;
+                self.points.clear();
+            }
+            (Tool::Rectangle, Some(a)) => {
+                self.draw(None, Geometry::rect_from_corners(a, p))?;
+                self.points.clear();
+            }
+            (Tool::Distance, Some(a)) => {
+                self.draw_dimension(DimensionKind::Linear { a, b: p, offset: self.mm(24.0) })?;
+                self.points.clear();
+            }
+            (Tool::Move | Tool::Copy | Tool::Rotate, Some(base)) => {
+                let ids = self.editor.selection().to_vec();
+                let command = match self.tool {
+                    Tool::Move => Command::Move { ids, delta: p - base },
+                    Tool::Copy => Command::Copy { ids, delta: p - base },
+                    _ if p.distance(base) <= dodo_core::geom::EPS => {
+                        return Err(ApiError::field("angle", "회전 방향을 지정하세요"));
+                    }
+                    _ => Command::Rotate { ids, center: base, angle: (p - base).to_angle() },
+                };
+                self.editor.execute(command)?;
+                self.points.clear();
+                self.buzz("confirm");
+            }
+            (Tool::Text, _) => {
+                // 입력창이 열린 동안의 늦은 입력이 자리를 옮기지 않게 한다.
+                if self.text_prompt.is_none() {
+                    self.text_prompt = Some(p);
+                    self.buzz("confirm");
+                }
+            }
+            (Tool::Scale, Some(base)) => {
+                let factor = self.drag_factor(p).ok_or_else(|| {
+                    ApiError::field("scale", "기준점에서 떨어진 곳을 누른 채 끌거나 배율을 숫자로 입력하세요")
+                })?;
+                self.scale_selection(base, factor)?;
+            }
+            (Tool::Mirror, Some(a)) => {
+                if a.distance(p) <= dodo_core::geom::EPS {
+                    return Err(ApiError::field("absolute", "대칭축의 첫 점과 다른 둘째 점을 지정하세요"));
+                }
+                let ids = self.editor.selection().to_vec();
+                self.editor.execute(Command::Mirror { ids, a, b: p, keep_original: false })?;
+                self.points.clear();
+                self.buzz("confirm");
+            }
+            (t, _) if t.takes_points() => {
+                if t.needs_selection() && self.editor.selection().is_empty() {
+                    return Err(ApiError::new(ErrorCode::NotFound, "먼저 형상을 선택하세요"));
+                }
+                if last.is_some_and(|l| l.distance(p) <= dodo_core::geom::EPS) {
+                    return Err(ApiError::field("absolute", "직전 점과 다른 위치를 지정하세요"));
+                }
+                self.points.push(p);
+                self.buzz("confirm");
+            }
+            _ => return self.commit_pick(p),
+        }
+        self.angle_lock = None;
+        Ok(())
+    }
+
+    fn pick(&self, p: Vec2) -> ApiResult<EntityId> {
+        self.doc()
+            .hit_test(p, self.mm(PICK_DP))
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "가까운 형상이 없습니다"))
+    }
+
+    fn commit_pick(&mut self, p: Vec2) -> ApiResult {
+        match self.tool {
+            Tool::Trim => {
+                let id = self.pick(p)?;
+                self.editor.execute(Command::Trim { id, pick: p })?;
+                self.buzz("confirm");
+            }
+            Tool::Delete => {
+                let ids = vec![self.pick(p)?];
+                self.editor.execute(Command::Delete { ids })?;
+                self.buzz("delete");
+            }
+            Tool::Offset => {
+                let selected = match self.editor.selection() {
+                    [id] => Some(*id),
+                    _ => None,
+                };
+                let Some(id) = self.picks.first().map(|k| k.0).or(selected) else {
+                    let id = self.pick(p)?;
+                    self.picks = vec![(id, p)];
+                    self.editor.select([id]);
+                    return Ok(());
+                };
+                let distance = self.offset_distance(id, p)?;
+                self.editor.execute(Command::Offset { id, distance, side: p })?;
+                self.picks.clear();
+                self.editor.select([]);
+                self.buzz("confirm");
+            }
+            Tool::Fillet => {
+                let id = self.pick(p)?;
+                let Some(&(first, pick_first)) = self.picks.first() else {
+                    self.picks.push((id, p));
+                    return Ok(());
+                };
+                self.picks.clear();
+                let radius = self.length.unwrap_or(5.0);
+                self.editor.execute(Command::Fillet { first, pick_first, second: id, pick_second: p, radius })?;
+                self.buzz("confirm");
+            }
+            Tool::Angle => {
+                let id = self.pick(p)?;
+                let Some(&(first, pick_first)) = self.picks.first() else {
+                    self.picks.push((id, p));
+                    return Ok(());
+                };
+                self.picks.clear();
+                let d = self.angle_between(first, pick_first, id, p)?;
+                self.draw_dimension(d)?;
+            }
+            Tool::Radius => {
+                let id = self.pick(p)?;
+                let arc = self.nearest_seg(id, p).filter(|s| matches!(s, Seg::Arc { .. }));
+                let Some(Seg::Arc { center, .. }) = arc else {
+                    return Err(ApiError::field("length", "원이나 호를 선택하세요"));
+                };
+                let edge = arc.map_or(p, |s| s.point_at(s.closest_param(p)));
+                self.draw_dimension(DimensionKind::Radius { center, edge })?;
+            }
+            Tool::Area => {
+                let id = self.pick(p)?;
+                let g = self.doc().entity(id).map(|e| e.geometry.clone());
+                let Some(g) = g.filter(Geometry::is_closed) else {
+                    return Err(ApiError::new(ErrorCode::InvalidProfile, "닫힌 형상을 선택하세요"));
+                };
+                let area = path_area(&g.segments()).abs();
+                self.measure = Some(json!({"kind": "area", "text": format!("{area:.2} mm²"), "value": area}));
+                self.buzz("confirm");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn offset_distance(&self, id: EntityId, p: Vec2) -> ApiResult<f64> {
+        let e = self.doc().entity(id).ok_or_else(|| ApiError::new(ErrorCode::NotFound, "형상이 없습니다"))?;
+        Ok(self.length.unwrap_or_else(|| e.geometry.distance(p)))
+    }
+
+    fn nearest_seg(&self, id: EntityId, p: Vec2) -> Option<Seg> {
+        self.doc().entity(id)?.geometry.segments().into_iter().min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))
+    }
+
+    fn angle_between(&self, first: EntityId, pa: Vec2, second: EntityId, pb: Vec2) -> ApiResult<DimensionKind> {
+        let lines = (self.nearest_seg(first, pa), self.nearest_seg(second, pb));
+        let (Some(a @ Seg::Line { .. }), Some(b @ Seg::Line { .. })) = lines else {
+            return Err(ApiError::field("angle", "두 직선을 선택하세요"));
+        };
+        let vertex = *a
+            .support_intersect(&b)
+            .first()
+            .ok_or_else(|| ApiError::field("angle", "평행한 두 직선은 각도가 없습니다"))?;
+        let toward = |s: &Seg, p: Vec2| {
+            let t = s.tangent_at(0.0);
+            if (p - vertex).dot(t) >= 0.0 { t } else { -t }
+        };
+        let (da, db) = (toward(&a, pa), toward(&b, pb));
+        let ccw = norm_angle(db.to_angle() - da.to_angle());
+        let (start, sweep) = if ccw <= std::f64::consts::PI {
+            (da.to_angle(), ccw)
+        } else {
+            (db.to_angle(), std::f64::consts::TAU - ccw)
+        };
+        let radius = ((vertex.distance(pa) + vertex.distance(pb)) * 0.5).max(self.mm(32.0));
+        Ok(DimensionKind::Angular { vertex, radius, start, sweep })
+    }
+
+    fn draw_polyline(&mut self, closed: bool) -> ApiResult {
+        let vertices = self.points.iter().map(|p| PolyVertex { point: *p, bulge: 0.0 }).collect();
+        self.draw(None, Geometry::Polyline { vertices, closed })?;
+        self.points.clear();
+        Ok(())
+    }
+
+    /// 두 점 이상 찍은 폴리선은 버리지 않고 열린 폴리선으로 확정한다.
+    fn finish_polyline(&mut self) -> ApiResult {
+        if self.tool == Tool::Polyline && self.points.len() >= 2 { self.draw_polyline(false) } else { Ok(()) }
+    }
+
+    // ── 정밀 입력 ─────────────────────────────────────────────
+
+    pub fn submit_dimension(&mut self, field: &str, value: &str) -> ApiResult {
+        let number = |text: &str| -> ApiResult<f64> {
+            text.trim()
+                .replace('−', "-")
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| ApiError::field(field, "숫자를 확인하세요"))
+        };
+        let pair = |text: &str| -> ApiResult<Vec2> {
+            let (x, y) = text.split_once(',').ok_or_else(|| ApiError::field(field, "x,y 두 값을 입력하세요"))?;
+            Ok(Vec2::new(number(x)?, number(y)?))
+        };
+        let attach = |e: ApiError| ApiError { field: e.field.or(Some(field.into())), ..e };
+        match field {
+            "height" => {
+                let mm = number(value)?;
+                if mm <= 0.0 {
+                    return Err(ApiError::field(field, "높이는 양수여야 합니다"));
+                }
+                let dragging = self.last_height_ns.is_some_and(|t| self.now_ns - t <= HEIGHT_DRAG_NS);
+                if dragging {
+                    self.editor.drag_height(mm).map_err(|e| attach(e.into()))?;
+                } else {
+                    self.editor.execute(Command::SetHeight { mm }).map_err(|e| attach(e.into()))?;
+                }
+                self.last_height_ns = Some(self.now_ns);
+                Ok(())
+            }
+            "length" => {
+                let v = number(value)?;
+                if v <= 0.0 {
+                    return Err(ApiError::field(field, "길이는 양수여야 합니다"));
+                }
+                self.submit_length(v).map_err(attach)
+            }
+            "scale" => {
+                let factor = number(value)?;
+                if factor <= 0.0 {
+                    return Err(ApiError::field(field, "배율은 양수여야 합니다"));
+                }
+                if self.tool != Tool::Scale {
+                    return Err(ApiError::field(field, "배율 도구를 먼저 선택하세요"));
+                }
+                if self.picks_target() {
+                    return Err(ApiError::field(field, "먼저 형상을 선택하세요"));
+                }
+                let base = self.reference(field)?;
+                self.scale_selection(base, factor).map_err(attach)
+            }
+            "angle" => self.submit_angle(number(value)?.to_radians()).map_err(attach),
+            "absolute" => {
+                let p = pair(value)?;
+                self.submit_point(p).map_err(attach)
+            }
+            "relative" => {
+                let d = pair(value.trim().trim_start_matches('@'))?;
+                let from = self.reference(field)?;
+                self.submit_point(from + d).map_err(attach)
+            }
+            _ => Err(ApiError::field(field, "알 수 없는 입력 항목입니다")),
+        }
+    }
+
+    fn reference(&self, field: &str) -> ApiResult<Vec2> {
+        self.points.last().copied().ok_or_else(|| ApiError::field(field, "기준점을 먼저 지정하세요"))
+    }
+
+    fn submit_point(&mut self, p: Vec2) -> ApiResult {
+        if self.mode != Mode::Plan || !self.tool.takes_points() || self.picks_target() {
+            return Err(ApiError::field("absolute", "좌표를 받는 도구를 먼저 선택하세요"));
+        }
+        self.last_edit = None;
+        self.commit(p)
+    }
+
+    fn submit_length(&mut self, length: f64) -> ApiResult {
+        match (self.last_edit, self.tool) {
+            // 방금 자유롭게 그린 형상의 치수를 바로잡는다.
+            (Some(LastEdit::Line(id)), _) => {
+                if let Some(Geometry::Line { a, b }) = self.doc().entity(id).map(|e| e.geometry.clone()) {
+                    return self.replace_line(id, a, a + (b - a).normalize() * length);
+                }
+            }
+            (Some(LastEdit::Circle(id)), _) => {
+                if let Some(Geometry::Circle { center, .. }) = self.doc().entity(id).map(|e| e.geometry.clone()) {
+                    let geometry = Geometry::Circle { center, radius: length };
+                    self.editor.execute(Command::Replace { id, geometry })?;
+                    self.buzz("confirm");
+                    return Ok(());
+                }
+            }
+            (None, Tool::Offset | Tool::Fillet) => {
+                self.length = Some(length);
+                return Ok(());
+            }
+            _ => {}
+        }
+        if !self.tool.takes_points()
+            || matches!(self.tool, Tool::Rotate | Tool::Arc | Tool::Text | Tool::Scale | Tool::Mirror)
+        {
+            return Err(ApiError::field("length", "이 도구는 길이를 받지 않습니다"));
+        }
+        let from = self.reference("length")?;
+        let dir = match (self.angle_lock, self.aim) {
+            (Some(a), _) => unit(a),
+            (None, Some(a)) => (a.point - from).try_normalize().unwrap_or(Vec2::X),
+            (None, None) => Vec2::X,
+        };
+        self.commit(from + dir * length)
+    }
+
+    fn submit_angle(&mut self, angle: f64) -> ApiResult {
+        if let Some(LastEdit::Line(id)) = self.last_edit
+            && let Some(Geometry::Line { a, b }) = self.doc().entity(id).map(|e| e.geometry.clone())
+        {
+            return self.replace_line(id, a, a + unit(angle) * a.distance(b));
+        }
+        if !self.tool.takes_points() || matches!(self.tool, Tool::Text | Tool::Scale) {
+            return Err(ApiError::field("angle", "이 도구는 각도를 받지 않습니다"));
+        }
+        let base = self.reference("angle")?;
+        // 대칭축은 방향만으로 정해진다.
+        if matches!(self.tool, Tool::Rotate | Tool::Mirror) {
+            return self.commit(base + unit(angle));
+        }
+        // 길이가 정해질 때까지 방향만 고정한다.
+        self.angle_lock = Some(angle);
+        Ok(())
+    }
+
+    fn replace_line(&mut self, id: EntityId, a: Vec2, b: Vec2) -> ApiResult {
+        self.editor.execute(Command::Replace { id, geometry: Geometry::Line { a, b } })?;
+        self.points = vec![b];
+        self.buzz("confirm");
+        Ok(())
+    }
+
+    // ── 표시 상태 ─────────────────────────────────────────────
+
+    fn overlay(&self) -> Overlay {
+        let aim = self.aim;
+        let reference = self.points.last().copied();
+        let (mut preview, mut ghost) = (vec![], vec![]);
+        let transformed = |m: Similarity| {
+            let selected = self.editor.selection().iter().take(MAX_PREVIEW_ENTITIES);
+            selected.filter_map(|id| self.doc().entity(*id)).map(|e| e.geometry.transform(&m)).collect::<Vec<_>>()
+        };
+        if self.tool == Tool::Polyline && self.points.len() > 1 {
+            let vertices = self.points.iter().map(|p| PolyVertex { point: *p, bulge: 0.0 }).collect();
+            preview.push(Geometry::Polyline { vertices, closed: false });
+        }
+        if let (Some(from), Some(aim)) = (reference, aim) {
+            let to = aim.point;
+            match self.tool {
+                Tool::Line | Tool::Polyline => preview.push(Geometry::Line { a: from, b: to }),
+                Tool::Circle => preview.push(Geometry::Circle { center: from, radius: from.distance(to) }),
+                Tool::Rectangle => preview.push(Geometry::rect_from_corners(from, to)),
+                Tool::Arc => preview.push(match self.points[..] {
+                    [a, mid] => Geometry::arc_through(a, mid, to).unwrap_or(Geometry::Line { a, b: to }),
+                    _ => Geometry::Line { a: from, b: to },
+                }),
+                Tool::Distance => preview.push(Geometry::Dimension {
+                    dimension: DimensionKind::Linear { a: from, b: to, offset: self.mm(24.0) },
+                    text: None,
+                }),
+                Tool::Move | Tool::Copy | Tool::Rotate => {
+                    let m = if self.tool == Tool::Rotate {
+                        Similarity::rotation(from, (to - from).to_angle())
+                    } else {
+                        Similarity::translation(to - from)
+                    };
+                    preview = transformed(m);
+                }
+                Tool::Scale => ghost.extend(self.drag_factor(to).map(|f| transformed(Similarity::scale(from, f)))),
+                Tool::Mirror => ghost.extend(Similarity::mirror(from, to).map(transformed)),
+                _ => {}
+            }
+        }
+        if let (Tool::Offset, [id], Some(aim)) = (self.tool, self.editor.selection(), aim)
+            && let Some(e) = self.doc().entity(*id)
+        {
+            let distance = self.length.unwrap_or_else(|| e.geometry.distance(aim.point));
+            preview.extend(edit::offset(&e.geometry, distance, aim.point).ok());
+        }
+        let constrained = aim.and_then(|a| a.snap).is_some_and(|s| matches!(s.kind, SnapKind::Ortho | SnapKind::Polar));
+        Overlay {
+            preview,
+            ghost: ghost.into_iter().flatten().collect(),
+            base_point: reference.filter(|_| self.tool.transforms()).or(self.text_prompt),
+            axis: aim.filter(|_| self.tool == Tool::Mirror).and_then(|a| Some((reference?, a.point))),
+            cursor: aim.map(|a| Cursor {
+                px: self.doc().camera.world_to_screen(a.point, self.viewport),
+                touch_px: a.touch_px,
+                snap: a.snap.map(|s| s.kind),
+            }),
+            tracking: aim.filter(|_| constrained).and_then(|a| Some((reference?, a.point))),
+            selection_box: self.selection_box,
+            loupe: self.loupe,
+            hover: self.hover.or(self.picks.first().map(|k| k.0)),
+        }
+    }
+
+    /// 배지와 키패드에 보여 줄 현재 벡터.
+    fn vector(&self) -> Option<(Vec2, Vec2)> {
+        if let Some(edit) = self.last_edit {
+            return match (
+                edit,
+                self.doc()
+                    .entity(match edit {
+                        LastEdit::Line(i) | LastEdit::Circle(i) => i,
+                    })?
+                    .geometry
+                    .clone(),
+            ) {
+                (LastEdit::Line(_), Geometry::Line { a, b }) => Some((a, b)),
+                (LastEdit::Circle(_), Geometry::Circle { center, radius }) => Some((center, center + Vec2::X * radius)),
+                _ => None,
+            };
+        }
+        let from = *self.points.last()?;
+        self.aim.map(|a| (from, a.point)).filter(|(a, b)| a.distance(*b) > 1e-9)
+    }
+
+    /// 계약 v1의 HUD 상태. `docRevision` 이하의 키는 하위 호환 확장이다.
+    pub fn hud(&self) -> Value {
+        let screen = |p: Vec2| self.doc().camera.world_to_screen(p, self.viewport);
+        let vector = self.vector().filter(|_| self.mode == Mode::Plan);
+        let scale_base = self.points.last().filter(|_| self.tool == Tool::Scale).map(|&p| screen(p));
+        let badge = vector.map(|(a, b)| {
+            // 선분 중점에서 법선 방향 24dp. 화면에서 위쪽에 오는 법선을 고른다.
+            let (pa, pb) = (screen(a), screen(b));
+            let n = left((pb - pa).normalize_or_zero());
+            let n = if n.y > 0.0 { -n } else { n };
+            let at = (pa + pb) * 0.5 + n * 24.0 * self.density;
+            json!({
+                "xPx": at.x, "yPx": at.y,
+                "length": a.distance(b),
+                "angle": norm_angle((b - a).to_angle()).to_degrees(),
+            })
+        });
+        // 배율은 조준하지 않아도 기준점 곁의 배지로 수치 입력을 열 수 있어야 한다.
+        let badge = scale_base
+            .map(|p| json!({"xPx": p.x, "yPx": p.y - 32.0 * self.density, "length": 0.0, "angle": 0.0}))
+            .or(badge);
+        let factor = self.aim.filter(|_| self.tool == Tool::Scale).and_then(|a| self.drag_factor(a.point));
+        let dimension = match (vector, self.length) {
+            _ if self.tool == Tool::Scale => {
+                factor.map_or(Value::Null, |f| json!({"field": "scale", "value": format!("{f:.3}")}))
+            }
+            (Some((a, b)), _) => json!({"field": "length", "value": format!("{:.2}", a.distance(b))}),
+            (None, Some(v)) => json!({"field": "length", "value": v.to_string()}),
+            _ => Value::Null,
+        };
+        let history = self.editor.history();
+        json!({
+            "mode": if self.mode == Mode::Plan { "2d" } else { "3d" },
+            "tool": self.tool.name(),
+            "unit": "mm",
+            "cursor": self.aim.map(|a| {
+                let px = screen(a.point);
+                json!({"x": a.point.x, "y": a.point.y, "xPx": px.x, "yPx": px.y})
+            }),
+            "snap": self.aim.and_then(|a| a.snap).map(|s| json!({"kind": s.kind.name(), "entityId": s.entity})),
+            "enabledSnaps": self.snaps.enabled().map(SnapKind::name).collect::<Vec<_>>(),
+            "selection": self.editor.selection(),
+            "dimension": dimension,
+            "heightMm": self.doc().height_mm(),
+            "gridStepMm": self.doc().grid_step_mm(),
+            "textPrompt": self.text_prompt.map(|p| {
+                json!({"x": p.x, "y": p.y, "defaultHeightMm": DEFAULT_TEXT_HEIGHT_MM})
+            }),
+            "canUndo": history.can_undo(),
+            "canRedo": history.can_redo(),
+            "dirty": history.position() != 0,
+            "haptic": self.haptic.as_ref().map(|h| json!({"id": h.id, "kind": h.kind})),
+            "lastError": self.last_error.as_ref().map(|(id, e)| {
+                json!({"id": id, "code": e.code, "message": e.message, "field": e.field})
+            }),
+            "docRevision": format!("{}:{}", self.document_serial, history.position()),
+            "name": self.doc().name,
+            "pending": !self.points.is_empty() || !self.picks.is_empty() || self.text_prompt.is_some(),
+            "badge": badge,
+            "measure": self.measure,
+            "loupe": self.loupe.map(|l| json!({
+                "xPx": l.center_px.x, "yPx": l.center_px.y, "radiusPx": l.diameter_px * 0.5,
+            })),
+        })
+    }
+
+    pub fn layers(&self) -> Value {
+        let layers: Vec<_> = self
+            .doc()
+            .layers()
+            .iter()
+            .map(|l| {
+                json!({"id": l.id, "name": l.name, "color": l.color_hex(), "visible": l.visible, "locked": l.locked})
+            })
+            .collect();
+        json!({"activeId": self.doc().active_layer(), "layers": layers})
+    }
+
+    pub fn camera(&self) -> Camera2D {
+        self.doc().camera
+    }
+    pub fn camera_3d(&self) -> Option<Camera3D> {
+        self.camera_3d
+    }
+}
+
+fn layer_id(id: i64) -> ApiResult<LayerId> {
+    u64::try_from(id).map_err(|_| ApiError::new(ErrorCode::NotFound, format!("레이어 {id}을(를) 찾을 수 없습니다")))
+}
+
+fn navigation(pointers: &[Pointer]) -> Option<Gesture> {
+    let mut fingers = pointers.iter().filter(|p| !p.tool.is_pen()).map(|p| Vec2::new(p.x_px, p.y_px));
+    let (a, b) = (fingers.next()?, fingers.next()?);
+    let v = b - a;
+    Some(Gesture::Navigate { mid: (a + b) * 0.5, distance: v.length(), angle: v.to_angle() })
+}

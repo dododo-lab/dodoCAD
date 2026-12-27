@@ -1,0 +1,923 @@
+//! 터치·치수·도구 흐름을 JSON 계약 수준에서 검사한다.
+
+use dodo_android_bridge::protocol::{ApiError, ErrorCode, TouchEvent};
+use dodo_android_bridge::session::Session;
+use dodo_core::{Geometry, Vec2, json_io, sample};
+use serde_json::{Value, json};
+
+const D: f64 = 2.0;
+const OFFSET: f64 = 48.0 * D;
+
+struct Ui {
+    s: Session,
+    t: i64,
+}
+
+fn pointer(id: i32, tool: &str, p: Vec2) -> Value {
+    json!({"id": id, "tool": tool, "xPx": p.x, "yPx": p.y, "pressure": 0.5})
+}
+
+impl Ui {
+    fn new() -> Self {
+        let mut s = Session::new(D);
+        s.set_viewport(1600, 2400, D);
+        Self { s, t: 1_000_000_000 }
+    }
+    fn blank() -> Self {
+        let mut ui = Self::new();
+        ui.s.import_document(&json_io::save(&dodo_core::Document::new("빈 도면")).unwrap()).unwrap();
+        ui
+    }
+    fn send(&mut self, action: &str, changed: i32, pointers: &[Value]) -> Result<(), ApiError> {
+        self.t += 16_000_000;
+        let text =
+            json!({"version": 1, "action": action, "changedId": changed, "timeNs": self.t, "pointers": pointers});
+        let event = TouchEvent::parse(&text.to_string())?;
+        let result = self.s.touch_event(&event);
+        self.s.finish(result)
+    }
+    /// 버튼·스크롤 확장 필드를 함께 보낸다.
+    fn send_ext(&mut self, action: &str, p: Value, buttons: u32, scroll: f64) {
+        self.t += 16_000_000;
+        let changed = if matches!(action, "down" | "up") { p["id"].clone() } else { json!(-1) };
+        let text = json!({"version": 1, "action": action, "changedId": changed, "timeNs": self.t,
+            "pointers": [p], "scrollY": scroll, "buttonState": buttons});
+        let result = self.s.touch_event(&TouchEvent::parse(&text.to_string()).unwrap());
+        self.s.finish(result).unwrap();
+    }
+    fn world(&self, px: Vec2) -> Vec2 {
+        self.s.camera().screen_to_world(px, Vec2::new(1600.0, 2400.0))
+    }
+    /// 탐색이 바꾸면 안 되는 문서 상태.
+    fn document_state(&self) -> (usize, Value, Value) {
+        let hud = self.s.hud();
+        (self.count(), hud["selection"].clone(), hud["docRevision"].clone())
+    }
+    fn px(&self, x: f64, y: f64) -> Vec2 {
+        self.s.camera().world_to_screen(Vec2::new(x, y), Vec2::new(1600.0, 2400.0))
+    }
+    /// 십자선이 월드 점에 오도록 손가락을 아래로 내려 누른다.
+    fn tap(&mut self, x: f64, y: f64) -> Result<(), ApiError> {
+        let p = self.px(x, y) + Vec2::new(0.0, OFFSET);
+        self.send("down", 0, &[pointer(0, "finger", p)])?;
+        self.send("up", 0, &[pointer(0, "finger", p)])
+    }
+    fn tap_raw(&mut self, x: f64, y: f64) {
+        let p = self.px(x, y);
+        self.send("down", 0, &[pointer(0, "finger", p)]).unwrap();
+        self.send("up", 0, &[pointer(0, "finger", p)]).unwrap();
+    }
+    fn drag_raw(&mut self, a: Vec2, b: Vec2) {
+        self.send("down", 0, &[pointer(0, "finger", a)]).unwrap();
+        self.send("move", -1, &[pointer(0, "finger", a.lerp(b, 0.5))]).unwrap();
+        self.send("up", 0, &[pointer(0, "finger", b)]).unwrap();
+    }
+    fn tool(&mut self, name: &str) {
+        self.s.set_tool(name).unwrap();
+    }
+    fn submit(&mut self, field: &str, value: &str) -> Result<(), ApiError> {
+        let r = self.s.submit_dimension(field, value);
+        self.s.finish(r)
+    }
+    fn last(&self) -> Geometry {
+        self.s.doc().entities().last().unwrap().geometry.clone()
+    }
+    fn count(&self) -> usize {
+        self.s.doc().entities().len()
+    }
+}
+
+fn line(g: Geometry) -> (Vec2, Vec2) {
+    match g {
+        Geometry::Line { a, b } => (a, b),
+        g => panic!("선이 아님: {g:?}"),
+    }
+}
+fn close(a: Vec2, x: f64, y: f64) {
+    assert!(a.distance(Vec2::new(x, y)) < 1e-6, "{a} != ({x}, {y})");
+}
+
+#[test]
+fn draws_line_with_snap_and_offset_applied_once() {
+    let mut ui = Ui::new();
+    ui.tool("line");
+    ui.tap(60.4, 25.3).unwrap(); // 볼트 홀 중심
+    assert_eq!(ui.s.hud()["haptic"]["kind"], "confirm");
+    ui.tap(-59.7, 24.8).unwrap();
+    let (a, b) = line(ui.last());
+    close(a, 60.0, 25.0);
+    close(b, -60.0, 25.0);
+    // 자유롭게 그린 직후 길이와 각도를 바로잡으면 이력은 하나씩 늘고 선은 하나다.
+    let n = ui.count();
+    ui.submit("length", "70").unwrap();
+    let (_, b) = line(ui.last());
+    close(b, -10.0, 25.0);
+    ui.submit("angle", "-90").unwrap();
+    close(line(ui.last()).1, 60.0, -45.0);
+    assert_eq!(ui.count(), n);
+    ui.s.undo().unwrap();
+    ui.s.undo().unwrap();
+    ui.s.undo().unwrap();
+    assert_eq!(ui.count(), n - 1);
+}
+
+#[test]
+fn stylus_has_no_offset_and_rejects_palm() {
+    let mut ui = Ui::blank();
+    ui.tool("line");
+    let (p, q) = (ui.px(3.3, 4.4), ui.px(20.1, 4.4));
+    let palm = pointer(9, "finger", Vec2::new(100.0, 2300.0));
+    ui.send("hover", -1, &[pointer(1, "stylus", p)]).unwrap();
+    assert!((ui.s.hud()["cursor"]["x"].as_f64().unwrap() - 3.3).abs() < 1e-6);
+    ui.send("down", 1, &[pointer(1, "stylus", p)]).unwrap();
+    ui.send("pointerDown", 9, &[pointer(1, "stylus", p), palm.clone()]).unwrap();
+    ui.send("pointerUp", 9, &[pointer(1, "stylus", p), palm.clone()]).unwrap();
+    ui.send("up", 1, &[pointer(1, "stylus", p)]).unwrap();
+    // 손바닥이 먼저 닿아 있어도 펜이 우선한다.
+    ui.send("down", 9, std::slice::from_ref(&palm)).unwrap();
+    ui.send("pointerDown", 1, &[palm.clone(), pointer(1, "stylus", q)]).unwrap();
+    ui.send("pointerUp", 1, &[palm.clone(), pointer(1, "stylus", q)]).unwrap();
+    ui.send("up", 9, &[palm]).unwrap();
+    assert_eq!(ui.count(), 1);
+    let (a, b) = line(ui.last());
+    close(a, 3.3, 4.4);
+    close(b, 20.1, 4.4);
+}
+
+#[test]
+fn two_fingers_navigate_without_committing() {
+    let mut ui = Ui::blank();
+    ui.tool("line");
+    let (a, b) = (Vec2::new(600.0, 1200.0), Vec2::new(1000.0, 1200.0));
+    let before = ui.s.camera();
+    ui.send("down", 0, &[pointer(0, "finger", a)]).unwrap();
+    ui.send("pointerDown", 1, &[pointer(0, "finger", a), pointer(1, "finger", b)]).unwrap();
+    assert!(ui.s.hud()["cursor"].is_null(), "두 번째 손가락이 미확정 점을 취소한다");
+    let (c, d) = (Vec2::new(400.0, 1300.0), Vec2::new(1200.0, 1300.0));
+    ui.send("move", -1, &[pointer(0, "finger", c), pointer(1, "finger", d)]).unwrap();
+    ui.send("pointerUp", 1, &[pointer(0, "finger", c), pointer(1, "finger", d)]).unwrap();
+    ui.send("move", -1, &[pointer(0, "finger", a)]).unwrap();
+    ui.send("up", 0, &[pointer(0, "finger", a)]).unwrap();
+    let after = ui.s.camera();
+    assert!((after.px_per_mm / before.px_per_mm - 2.0).abs() < 1e-9);
+    // 두 손가락 중점 아래의 월드 점이 함께 움직인다.
+    let vp = Vec2::new(1600.0, 2400.0);
+    let w = before.screen_to_world(Vec2::new(800.0, 1200.0), vp);
+    assert!(after.world_to_screen(w, vp).distance(Vec2::new(800.0, 1300.0)) < 1e-6);
+    assert_eq!(ui.count(), 0);
+    assert_eq!(ui.s.hud()["pending"], false);
+    // 취소 이벤트도 확정하지 않는다.
+    ui.send("down", 0, &[pointer(0, "finger", a)]).unwrap();
+    ui.send("cancel", -1, &[pointer(0, "finger", a)]).unwrap();
+    assert_eq!(ui.s.hud()["pending"], false);
+}
+
+#[test]
+fn precise_input_fields() {
+    let mut ui = Ui::blank();
+    ui.tool("line");
+    assert_eq!(ui.submit("relative", "@5,10").unwrap_err().code, ErrorCode::InvalidDimension);
+    ui.submit("absolute", "32,-8").unwrap();
+    // 각도는 방향만 고정하고 길이가 확정한다.
+    ui.submit("angle", "90").unwrap();
+    assert_eq!(ui.count(), 0);
+    ui.submit("length", "12.5").unwrap();
+    let (a, b) = line(ui.last());
+    close(a, 32.0, -8.0);
+    close(b, 32.0, 4.5);
+    // 이어 그리기의 기준점은 직전 끝점이다.
+    ui.submit("relative", "@5,10").unwrap();
+    close(line(ui.last()).1, 37.0, 14.5);
+    let n = ui.count();
+    for (field, value) in [
+        ("length", "0"),
+        ("length", "-3"),
+        ("length", "abc"),
+        ("length", "inf"),
+        ("angle", "NaN"),
+        ("absolute", "3"),
+        ("absolute", "3,"),
+        ("relative", "@,4"),
+        ("height", "0"),
+        ("nope", "1"),
+    ] {
+        let e = ui.submit(field, value).unwrap_err();
+        assert_eq!((e.code, e.field.as_deref()), (ErrorCode::InvalidDimension, Some(field)), "{field}={value}");
+    }
+    assert_eq!(ui.count(), n);
+    assert_eq!(ui.s.hud()["lastError"]["code"], "INVALID_DIMENSION");
+}
+
+#[test]
+fn circle_arc_rectangle_polyline() {
+    let mut ui = Ui::blank();
+    ui.tool("circle");
+    ui.submit("absolute", "0,0").unwrap();
+    ui.submit("length", "7").unwrap();
+    assert_eq!(ui.last(), Geometry::Circle { center: Vec2::ZERO, radius: 7.0 });
+    ui.submit("length", "9").unwrap();
+    assert_eq!(ui.last(), Geometry::Circle { center: Vec2::ZERO, radius: 9.0 });
+    ui.tool("arc");
+    for p in ["10,0", "0,10", "-10,0"] {
+        ui.submit("absolute", p).unwrap();
+    }
+    assert!(matches!(ui.last(), Geometry::Arc { .. }));
+    ui.tool("rectangle");
+    ui.submit("absolute", "0,0").unwrap();
+    ui.submit("relative", "@30,20").unwrap();
+    assert!(matches!(ui.last(), Geometry::Rectangle { width: 30.0, height: 20.0, .. }));
+    ui.tool("polyline");
+    for p in ["100,0", "120,0", "120,20"] {
+        ui.submit("absolute", p).unwrap();
+    }
+    ui.submit("absolute", "100,0").unwrap();
+    assert!(matches!(ui.last(), Geometry::Polyline { closed: true, .. }));
+    ui.submit("absolute", "0,50").unwrap();
+    ui.submit("absolute", "10,50").unwrap();
+    // 도구를 바꾸면 그리던 폴리선을 버리지 않고 확정한다.
+    ui.tool("select");
+    assert!(matches!(ui.last(), Geometry::Polyline { closed: false, .. }));
+}
+
+#[test]
+fn select_edit_and_delete() {
+    let mut ui = Ui::new();
+    let n = ui.count();
+    assert_eq!(ui.s.set_tool("move").unwrap_err().code, ErrorCode::NotFound);
+    ui.tool("select");
+    ui.tap_raw(0.0, 11.0);
+    assert_eq!(ui.s.hud()["selection"].as_array().unwrap().len(), 1);
+    ui.tool("move");
+    ui.tool("select");
+    assert_eq!(ui.s.hud()["selection"].as_array().unwrap().len(), 1, "편집 도구에서 돌아와도 선택을 유지한다");
+    ui.tool("select");
+    assert!(ui.s.hud()["selection"].as_array().unwrap().is_empty(), "다시 고르면 해제한다");
+    ui.tap_raw(0.0, 11.0);
+    ui.tool("copy");
+    ui.submit("absolute", "0,0").unwrap();
+    ui.submit("absolute", "0,200").unwrap();
+    assert_eq!(ui.count(), n + 1);
+    ui.tool("delete");
+    assert_eq!(ui.count(), n);
+    assert_eq!(ui.s.hud()["haptic"]["kind"], "delete");
+    assert_eq!(ui.s.hud()["tool"], "select");
+    // 좌→우 Window와 우→좌 Crossing.
+    let (a, b) = (ui.px(40.0, 60.0), ui.px(90.0, 10.0));
+    ui.drag_raw(a, b);
+    let window = ui.s.hud()["selection"].as_array().unwrap().len();
+    ui.drag_raw(b, a);
+    assert!(ui.s.hud()["selection"].as_array().unwrap().len() > window && window > 0);
+}
+
+#[test]
+fn offset_trim_fillet_tools() {
+    let mut ui = Ui::blank();
+    ui.tool("rectangle");
+    ui.submit("absolute", "0,0").unwrap();
+    ui.submit("absolute", "60,40").unwrap();
+    ui.tool("offset");
+    ui.submit("length", "5").unwrap();
+    ui.tap(30.0, 0.0).unwrap();
+    ui.tap(30.0, 15.0).unwrap();
+    assert!(matches!(ui.last(), Geometry::Rectangle { width: 50.0, height: 30.0, .. }), "{:?}", ui.last());
+    ui.tool("fillet");
+    ui.submit("length", "4").unwrap();
+    ui.tap(30.0, 0.0).unwrap();
+    ui.tap(60.0, 20.0).unwrap();
+    assert!(
+        ui.s.doc()
+            .entities()
+            .any(|e| matches!(&e.geometry, Geometry::Polyline { vertices, .. } if vertices.len() == 5))
+    );
+    ui.tool("line");
+    ui.submit("absolute", "30,-20").unwrap();
+    ui.submit("absolute", "30,60").unwrap();
+    let n = ui.count();
+    ui.tool("trim");
+    ui.tap(30.0, 20.0).unwrap();
+    assert_eq!(ui.count(), n + 1);
+}
+
+#[test]
+fn measurements() {
+    let mut ui = Ui::new();
+    ui.tool("area");
+    ui.tap(67.0, 25.0).unwrap();
+    let v = ui.s.hud()["measure"]["value"].as_f64().unwrap();
+    assert!((v - std::f64::consts::PI * 49.0).abs() < 1e-9);
+    ui.tool("radius");
+    ui.tap(53.0, 25.0).unwrap();
+    assert_eq!(ui.s.hud()["measure"]["text"], "R7.00");
+    ui.tool("angle");
+    ui.tap(40.0, -45.0).unwrap();
+    ui.tap(75.0, -38.0).unwrap();
+    assert_eq!(ui.s.hud()["measure"]["text"], "135.00°");
+    ui.tool("distance");
+    ui.submit("absolute", "0,0").unwrap();
+    ui.submit("absolute", "30,40").unwrap();
+    assert_eq!(ui.s.hud()["measure"]["text"], "50.00");
+}
+
+#[test]
+fn solid_mode_restores_plan_state() {
+    let mut ui = Ui::new();
+    ui.tap_raw(0.0, 11.0);
+    let (camera, selection) = (ui.s.camera(), ui.s.hud()["selection"].clone());
+    ui.s.set_view_mode("3d").unwrap();
+    ui.drag_raw(Vec2::new(500.0, 900.0), Vec2::new(700.0, 1000.0));
+    // 이어진 높이 변경은 이력 하나다.
+    for (i, h) in ["20", "25", "30"].into_iter().enumerate() {
+        ui.s.tick(5_000_000_000 + i as i64 * 16_000_000);
+        ui.submit("height", h).unwrap();
+    }
+    let stl = ui.s.export_stl().unwrap();
+    assert!(stl.len() > 1000);
+    ui.s.set_view_mode("2d").unwrap();
+    let hud = ui.s.hud();
+    assert_eq!((&hud["selection"], &hud["mode"], &hud["tool"]), (&selection, &json!("2d"), &json!("select")));
+    assert_eq!((ui.s.camera(), hud["heightMm"].as_f64()), (camera, Some(30.0)));
+    ui.s.undo().unwrap();
+    assert_eq!(ui.s.hud()["heightMm"], 18.0);
+}
+
+/// 선택은 도면 전체가 유효한 단면이 아닐 때만 돌출 대상을 좁힌다.
+#[test]
+fn selection_narrows_profile_only_when_needed() {
+    let mut ui = Ui::new();
+    let whole = ui.s.export_stl().unwrap().len();
+    ui.tap_raw(10.0, 11.0);
+    assert_eq!(ui.s.export_stl().unwrap().len(), whole);
+    ui.tool("line");
+    ui.submit("absolute", "200,0").unwrap();
+    ui.submit("absolute", "210,0").unwrap();
+    ui.tool("select");
+    assert_eq!(ui.s.export_stl().unwrap_err().code, ErrorCode::InvalidProfile);
+    ui.tap_raw(10.0, 11.0);
+    let slot = ui.s.export_stl().unwrap().len();
+    assert!(slot < whole);
+}
+
+#[test]
+fn invalid_profile_is_reported() {
+    let mut ui = Ui::blank();
+    ui.tool("line");
+    ui.submit("absolute", "0,0").unwrap();
+    ui.submit("absolute", "9,0").unwrap();
+    assert_eq!(ui.s.set_view_mode("3d").unwrap_err().code, ErrorCode::InvalidProfile);
+    assert_eq!(ui.s.export_stl().unwrap_err().code, ErrorCode::InvalidProfile);
+}
+
+#[test]
+fn loupe_opens_after_dwell_and_closes_on_release() {
+    let mut ui = Ui::blank();
+    ui.tool("line");
+    let p = Vec2::new(800.0, 1200.0);
+    ui.send("down", 0, &[pointer(0, "finger", p)]).unwrap();
+    ui.s.tick(ui.t + 200_000_000);
+    assert!(ui.s.hud()["loupe"].is_null());
+    ui.s.tick(ui.t + 310_000_000);
+    let l = ui.s.hud()["loupe"].clone();
+    assert_eq!((l["xPx"].as_f64(), l["yPx"].as_f64()), (Some(800.0 - 152.0), Some(1200.0 - OFFSET - 200.0)));
+    ui.send("up", 0, &[pointer(0, "finger", p)]).unwrap();
+    assert!(ui.s.hud()["loupe"].is_null());
+}
+
+#[test]
+fn locking_layers_through_contract() {
+    let mut ui = Ui::new();
+    assert!(ui.s.toggle_layer(1, "locked", true).unwrap());
+    assert!(!ui.s.toggle_layer(1, "locked", true).unwrap(), "이미 목표값이면 바뀌지 않는다");
+    ui.tool("line");
+    ui.submit("absolute", "0,0").unwrap();
+    assert_eq!(ui.submit("absolute", "9,9").unwrap_err().code, ErrorCode::LayerLocked);
+    assert_eq!(ui.s.toggle_layer(77, "visible", true).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(ui.s.toggle_layer(-1, "visible", true).unwrap_err().code, ErrorCode::NotFound);
+    ui.s.toggle_layer(6, "active", true).unwrap();
+    assert_eq!(ui.s.layers()["activeId"], 6);
+    assert_eq!(
+        ui.s.layers()["layers"][0],
+        json!({"id": 1, "name": "외곽", "color": "#DCEAFA", "visible": true, "locked": true})
+    );
+}
+
+#[test]
+fn import_failure_keeps_document() {
+    let mut ui = Ui::new();
+    let n = ui.count();
+    let before = ui.s.hud()["docRevision"].clone();
+    assert_eq!(ui.s.import_dxf(b"garbage").unwrap_err().code, ErrorCode::DxfIo);
+    let v2 = br#"{"format":"dodocad","version":2}"#;
+    assert_eq!(ui.s.import_document(v2).unwrap_err().code, ErrorCode::UnsupportedVersion);
+    assert_eq!((ui.count(), ui.s.hud()["docRevision"].clone()), (n, before.clone()));
+    let dxf = ui.s.export_dxf().unwrap();
+    assert_eq!(ui.s.warnings().len(), 1);
+    ui.s.import_dxf(&dxf).unwrap();
+    assert_ne!(ui.s.hud()["docRevision"], before);
+    assert_eq!(ui.s.hud()["canUndo"], false);
+}
+
+/// PDF는 3D 모드에서도 2D 도면을 담고, 도면 상태를 바꾸지 않으며, 이전 경고를 새 경고로 바꾼다.
+#[test]
+fn pdf_export_keeps_document_state() {
+    let mut ui = Ui::new();
+    let state = ui.document_state();
+    let flat = ui.s.export_pdf().unwrap();
+    assert!(flat.starts_with(b"%PDF-1.4\n") && flat.ends_with(b"%%EOF\n"));
+    ui.s.export_dxf().unwrap();
+    assert_eq!(ui.s.warnings().len(), 1);
+    ui.s.set_view_mode("3d").unwrap();
+    assert_eq!(ui.s.export_pdf().unwrap(), flat);
+    assert!(ui.s.warnings().is_empty());
+    ui.s.set_view_mode("2d").unwrap();
+    assert_eq!(ui.document_state(), state);
+
+    // 빈 도면도 유효하며, 한글 도면명은 대체 경고를 남긴다.
+    let mut blank = Ui::blank();
+    assert!(blank.s.export_pdf().unwrap().starts_with(b"%PDF-1.4\n"));
+    assert_eq!(blank.s.warnings().len(), 1);
+}
+
+#[test]
+fn event_schema() {
+    let parse = |t: &str| TouchEvent::parse(t).map(|_| ()).map_err(|e| e.code);
+    let doc = r#"{"version":1,"action":"move","changedId":-1,"timeNs":182000000,"pointers":[{"id":2,"tool":"stylus","xPx":424.5,"yPx":310,"pressure":0.62}]}"#;
+    assert_eq!(parse(doc), Ok(()));
+    assert_eq!(parse(&doc.replace("\"id\":2", "\"extra\":[1],\"id\":2").replace("stylus", "glove")), Ok(()));
+    assert_eq!(parse(&doc.replace("\"version\":1", "\"version\":2")), Err(ErrorCode::UnsupportedVersion));
+    assert_eq!(parse(&doc.replace("move", "teleport")), Err(ErrorCode::InvalidEvent));
+    assert_eq!(parse(&doc.replace("310", "1e999")), Err(ErrorCode::InvalidEvent));
+    assert_eq!(parse("{"), Err(ErrorCode::InvalidEvent));
+}
+
+/// 계약에 적힌 HUD 키가 부재 값까지 포함해 항상 존재한다.
+#[test]
+fn hud_schema() {
+    let ui = Ui::new();
+    let hud = ui.s.hud();
+    assert_eq!((hud["gridStepMm"].as_f64(), &hud["textPrompt"]), (Some(10.0), &Value::Null));
+    for key in [
+        "mode",
+        "tool",
+        "unit",
+        "cursor",
+        "snap",
+        "enabledSnaps",
+        "selection",
+        "dimension",
+        "heightMm",
+        "canUndo",
+        "canRedo",
+        "dirty",
+        "haptic",
+        "lastError",
+    ] {
+        assert!(hud.get(key).is_some(), "{key}");
+    }
+    for key in ["cursor", "snap", "dimension", "haptic", "lastError"] {
+        assert!(hud[key].is_null(), "{key}");
+    }
+    assert_eq!(hud["enabledSnaps"][0], "endpoint");
+    assert_eq!(sample::bracket().height_mm(), hud["heightMm"].as_f64().unwrap());
+}
+
+#[test]
+fn text_prompt_places_multiline_text() {
+    let mut ui = Ui::blank();
+    let submit = |ui: &mut Ui, text: &str, height: f64, angle: f64| {
+        let r = ui.s.submit_text(text, height, angle);
+        ui.s.finish(r)
+    };
+    assert_eq!(submit(&mut ui, "가", 5.0, 0.0).unwrap_err().code, ErrorCode::InvalidEvent, "자리 없이는 거부");
+    ui.tool("text");
+    ui.tap(12.5, -8.0).unwrap();
+    let prompt = ui.s.hud()["textPrompt"].clone();
+    close(Vec2::new(prompt["x"].as_f64().unwrap(), prompt["y"].as_f64().unwrap()), 12.5, -8.0);
+    assert_eq!((prompt["defaultHeightMm"].as_f64(), ui.count()), (Some(5.0), 0));
+    // 창이 열린 뒤의 늦은 탭은 자리를 옮기지 않는다.
+    ui.tap(30.0, 30.0).unwrap();
+    assert_eq!(ui.s.hud()["textPrompt"], prompt);
+    for (text, height, angle, field) in [
+        (" \n ", 5.0, 0.0, "content"),
+        ("가", 0.0, 0.0, "heightMm"),
+        ("가", f64::NAN, 0.0, "heightMm"),
+        ("가", 5.0, f64::INFINITY, "rotationDeg"),
+    ] {
+        let e = submit(&mut ui, text, height, angle).unwrap_err();
+        assert_eq!((e.code, e.field.as_deref()), (ErrorCode::InvalidDimension, Some(field)));
+    }
+    ui.s.toggle_layer(1, "locked", true).unwrap();
+    ui.tap(12.5, -8.0).unwrap();
+    assert_eq!(submit(&mut ui, "가", 5.0, 0.0).unwrap_err().code, ErrorCode::LayerLocked);
+    assert!(!ui.s.hud()["textPrompt"].is_null() && ui.count() == 0, "실패하면 다시 입력할 수 있다");
+    ui.s.undo().unwrap();
+    assert!(ui.s.hud()["textPrompt"].is_null());
+
+    ui.submit("absolute", "3,4").unwrap();
+    submit(&mut ui, "첫째\r\n둘째", 7.0, 90.0).unwrap();
+    let expected = Geometry::Text {
+        position: Vec2::new(3.0, 4.0),
+        height: 7.0,
+        rotation: std::f64::consts::FRAC_PI_2,
+        content: "첫째\n둘째".into(),
+    };
+    assert_eq!(ui.last(), expected);
+    assert!(ui.s.hud()["textPrompt"].is_null());
+    assert_eq!(submit(&mut ui, "가", 5.0, 0.0).unwrap_err().code, ErrorCode::InvalidEvent, "중복 제출");
+    ui.s.undo().unwrap();
+    assert_eq!(ui.count(), 0);
+    ui.s.redo().unwrap();
+    assert_eq!(ui.last(), expected);
+    // 도구를 바꾸면 자리를 버린다.
+    ui.submit("absolute", "0,0").unwrap();
+    ui.tool("select");
+    assert!(ui.s.hud()["textPrompt"].is_null());
+}
+
+fn circle(ui: &Ui) -> (Vec2, f64) {
+    match ui.last() {
+        Geometry::Circle { center, radius } => (center, radius),
+        g => panic!("원이 아님: {g:?}"),
+    }
+}
+/// 중심 (4,7), 반지름 2인 원 하나를 선택한 상태.
+fn with_circle() -> Ui {
+    let mut ui = Ui::blank();
+    ui.tool("circle");
+    ui.submit("absolute", "4,7").unwrap();
+    ui.submit("length", "2").unwrap();
+    ui.tool("select");
+    ui.tap_raw(6.0, 7.0);
+    ui
+}
+
+#[test]
+fn scale_by_value_and_by_drag_agree() {
+    let mut ui = with_circle();
+    ui.tool("scale");
+    assert_eq!(ui.submit("scale", "1.5").unwrap_err().field.as_deref(), Some("scale"), "기준점이 먼저다");
+    ui.submit("absolute", "2,3").unwrap();
+    let before = ui.s.hud();
+    assert!(before["badge"].is_object() && before["pending"] == true);
+    for bad in ["0", "-1", "NaN", "inf", "x"] {
+        let e = ui.submit("scale", bad).unwrap_err();
+        assert_eq!((e.code, e.field.as_deref()), (ErrorCode::InvalidDimension, Some("scale")), "{bad}");
+    }
+    assert_eq!(ui.s.hud()["docRevision"], before["docRevision"]);
+    ui.submit("scale", "1.5").unwrap();
+    close(circle(&ui).0, 5.0, 9.0);
+    assert_eq!(circle(&ui).1, 3.0);
+    ui.s.undo().unwrap();
+    close(circle(&ui).0, 4.0, 7.0);
+    ui.s.redo().unwrap();
+    close(circle(&ui).0, 5.0, 9.0);
+    ui.s.undo().unwrap();
+
+    ui.submit("absolute", "2,3").unwrap();
+    let revision = ui.s.hud()["docRevision"].clone();
+    let pen = |ui: &Ui, x, y| [pointer(1, "stylus", ui.px(x, y))];
+    // 기준점 바로 위에서 시작하거나 끌지 않으면 확정하지 않는다.
+    for end in [(2.0, 3.0), (42.0, 3.0)] {
+        let (p, q) = (pen(&ui, 2.0, 3.0), pen(&ui, end.0, end.1));
+        ui.send("down", 1, &p).unwrap();
+        ui.send("move", -1, &q).unwrap();
+        assert_eq!(ui.send("up", 1, &q).unwrap_err().field.as_deref(), Some("scale"));
+    }
+    let (p, q) = (pen(&ui, 42.0, 3.0), pen(&ui, 62.0, 3.0));
+    ui.send("down", 1, &p).unwrap();
+    ui.send("move", -1, &q).unwrap();
+    assert_eq!(ui.s.hud()["dimension"], json!({"field": "scale", "value": "1.500"}));
+    let ghosts = ui.s.with_frame(|f| match f {
+        dodo_render::Frame::Plan(s) => (s.overlay.ghost.clone(), s.overlay.base_point),
+        _ => panic!(),
+    });
+    let [Geometry::Circle { center, .. }] = ghosts.0[..] else { panic!("{ghosts:?}") };
+    close(center, 5.0, 9.0);
+    close(ghosts.1.unwrap(), 2.0, 3.0);
+    assert_eq!(ui.s.hud()["docRevision"], revision, "미리보기는 문서를 바꾸지 않는다");
+    ui.send("up", 1, &q).unwrap();
+    close(circle(&ui).0, 5.0, 9.0);
+    assert!((circle(&ui).1 - 3.0).abs() < 1e-9);
+}
+
+#[test]
+fn mirror_by_two_points() {
+    let mut ui = Ui::blank();
+    ui.tool("circle");
+    ui.submit("absolute", "5,7").unwrap();
+    ui.submit("length", "2").unwrap();
+    // 선택 없이 시작하면 형상부터 고른다.
+    ui.tool("mirror");
+    assert!(ui.submit("absolute", "0,0").is_err());
+    ui.tap(7.0, 7.0).unwrap();
+    assert_eq!(ui.s.hud()["selection"].as_array().unwrap().len(), 1);
+    assert_eq!(ui.s.hud()["pending"], false, "고르는 탭은 축을 지정하지 않는다");
+    ui.submit("absolute", "2,0").unwrap();
+    assert_eq!(ui.submit("absolute", "2,0").unwrap_err().code, ErrorCode::InvalidDimension);
+    assert_eq!(ui.s.hud()["pending"], true, "같은 점이면 둘째 점을 다시 받는다");
+    let hover = [pointer(1, "stylus", ui.px(2.0, 40.0))];
+    ui.send("hover", -1, &hover).unwrap();
+    let (ghost, axis) = ui.s.with_frame(|f| match f {
+        dodo_render::Frame::Plan(s) => (s.overlay.ghost.clone(), s.overlay.axis),
+        _ => panic!(),
+    });
+    assert!(matches!(ghost[..], [Geometry::Circle { .. }]) && axis.is_some());
+    let n = ui.count();
+    ui.submit("absolute", "2,30").unwrap();
+    close(circle(&ui).0, -1.0, 7.0);
+    assert_eq!(ui.count(), n, "복제본을 남기지 않는다");
+    ui.s.undo().unwrap();
+    close(circle(&ui).0, 5.0, 7.0);
+}
+
+/// 두 손가락으로 바뀐 제스처와 도구 변경은 원본을 그대로 둔다.
+#[test]
+fn transforms_are_cancelled_cleanly() {
+    for tool in ["scale", "mirror"] {
+        let mut ui = with_circle();
+        ui.tool(tool);
+        ui.submit("absolute", "2,3").unwrap();
+        let revision = ui.s.hud()["docRevision"].clone();
+        let (a, b, c) = (ui.px(42.0, 3.0), ui.px(62.0, 9.0), ui.px(0.0, 0.0));
+        ui.send("down", 0, &[pointer(0, "finger", a)]).unwrap();
+        ui.send("move", -1, &[pointer(0, "finger", b)]).unwrap();
+        ui.send("pointerDown", 1, &[pointer(0, "finger", b), pointer(1, "finger", c)]).unwrap();
+        ui.send("pointerUp", 1, &[pointer(0, "finger", b), pointer(1, "finger", c)]).unwrap();
+        ui.send("up", 0, &[pointer(0, "finger", b)]).unwrap();
+        ui.tool("select");
+        let ghosts = ui.s.with_frame(|f| match f {
+            dodo_render::Frame::Plan(s) => s.overlay.ghost.len() + usize::from(s.overlay.base_point.is_some()),
+            _ => panic!(),
+        });
+        assert_eq!((&ui.s.hud()["docRevision"], ghosts), (&revision, 0), "{tool}");
+        close(circle(&ui).0, 4.0, 7.0);
+    }
+}
+
+#[test]
+fn layers_can_be_added_and_deleted() {
+    let mut ui = Ui::new();
+    let palette = ["#DCEAFA", "#71CEFF", "#F1B971", "#50E4CF", "#ACBBD0", "#C19AFF", "#EB96CF", "#FFF28C"];
+    for (i, color) in palette.into_iter().enumerate() {
+        assert!(ui.s.add_layer(&format!(" 새 레이어 {i} "), color).unwrap());
+        let state = ui.s.layers();
+        let last = state["layers"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!((&last["color"], &last["name"]), (&json!(color), &json!(format!("새 레이어 {i}"))));
+        assert_eq!(state["activeId"], last["id"]);
+    }
+    let (n, revision) = (ui.count(), ui.s.hud()["docRevision"].clone());
+    for (name, color, field) in [(" ", "#FFFFFF", "name"), ("외곽", "#FFFFFF", "name"), ("새", "red", "colorHex")] {
+        let e = ui.s.add_layer(name, color).unwrap_err();
+        assert_eq!((e.code, e.field.as_deref()), (ErrorCode::InvalidDimension, Some(field)));
+    }
+    for id in [-1, 0, 999] {
+        assert_eq!(ui.s.delete_layer(id).unwrap_err().code, ErrorCode::NotFound);
+    }
+    assert_eq!(ui.s.hud()["docRevision"], revision);
+    let ids: Vec<i64> = ui.s.layers()["layers"].as_array().unwrap().iter().map(|l| l["id"].as_i64().unwrap()).collect();
+    for id in &ids[1..] {
+        assert!(ui.s.delete_layer(*id).unwrap());
+    }
+    assert_eq!((ui.count(), ui.s.layers()["activeId"].as_i64()), (n, Some(ids[0])));
+    let revision = ui.s.hud()["docRevision"].clone();
+    assert_eq!(ui.s.delete_layer(ids[0]).unwrap_err().code, ErrorCode::InvalidDimension);
+    assert_eq!(ui.s.hud()["docRevision"], revision);
+    ui.s.undo().unwrap();
+    assert_eq!(ui.s.layers()["layers"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn grid_step_updates_snap_hud_and_frames() {
+    let mut ui = Ui::blank();
+    ui.s.toggle_snap("grid", true).unwrap();
+    ui.tool("line");
+    for step in [1.0, 5.0, 10.0, 50.0, 25.0] {
+        ui.s.set_grid_step(step).unwrap();
+        assert_eq!(ui.s.hud()["gridStepMm"].as_f64(), Some(step));
+    }
+    assert!(!ui.s.set_grid_step(25.0).unwrap());
+    let hover = [pointer(1, "stylus", ui.px(24.0, -26.0))];
+    ui.send("hover", -1, &hover).unwrap();
+    let cursor = ui.s.hud()["cursor"].clone();
+    close(Vec2::new(cursor["x"].as_f64().unwrap(), cursor["y"].as_f64().unwrap()), 25.0, -25.0);
+    ui.s.set_grid_step(10.0).unwrap();
+    assert!(ui.s.hud()["snap"].is_null(), "간격을 바꾸면 이전 후보를 비운다");
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(ui.s.set_grid_step(bad).unwrap_err().field.as_deref(), Some("stepMm"));
+    }
+    assert_eq!(ui.s.hud()["canUndo"], false);
+    // 3D 바닥도 같은 간격을 쓰고, DXF를 열어도 쓰던 간격을 이어 간다.
+    let mut ui = Ui::new();
+    ui.s.set_grid_step(25.0).unwrap();
+    ui.s.set_view_mode("3d").unwrap();
+    let step = ui.s.with_frame(|f| match f {
+        dodo_render::Frame::Solid(s) => s.grid_step_mm,
+        _ => panic!(),
+    });
+    assert_eq!(step, 25.0);
+    let dxf = ui.s.export_dxf().unwrap();
+    ui.s.import_dxf(&dxf).unwrap();
+    assert_eq!(ui.s.hud()["gridStepMm"].as_f64(), Some(25.0));
+}
+
+// ── v0.3 주변기기 입력 ──────────────────────────────────────────
+
+fn parse_error(text: &str) -> ErrorCode {
+    TouchEvent::parse(text).unwrap_err().code
+}
+
+#[test]
+fn touch_extensions_are_optional_and_validated() {
+    let old = TouchEvent::parse(
+        r#"{"version":1,"action":"down","changedId":0,"timeNs":1,"pointers":[{"id":0,"tool":"mouse","xPx":1,"yPx":2}]}"#,
+    )
+    .unwrap();
+    assert_eq!((old.scroll_y, old.button_state), (0.0, 0));
+    // 요청서의 두 예시와 알 수 없는 추가 키.
+    let scroll = TouchEvent::parse(
+        r#"{"version":1,"action":"scroll","changedId":-1,"timeNs":123000000,"pointers":[{"id":0,"tool":"mouse","xPx":224.5,"yPx":170.0,"pressure":0}],"scrollY":1.0,"buttonState":0,"later":[1]}"#,
+    )
+    .unwrap();
+    assert_eq!(scroll.scroll_y, 1.0);
+    let drag = TouchEvent::parse(
+        r#"{"version":1,"action":"move","changedId":-1,"timeNs":125000000,"pointers":[{"id":3,"tool":"stylus","xPx":226,"yPx":174,"pressure":0.3}],"buttonState":32}"#,
+    )
+    .unwrap();
+    assert!(drag.navigates(&drag.pointers[0]));
+
+    let event = |version: u32, pointers: &str, extra: &str| {
+        format!(
+            r#"{{"version":{version},"action":"scroll","changedId":-1,"timeNs":1,"pointers":[{pointers}],{extra}}}"#
+        )
+    };
+    let mouse = r#"{"id":0,"tool":"mouse","xPx":1,"yPx":2}"#;
+    assert!(TouchEvent::parse(&event(1, mouse, r#""buttonState":4294967295"#)).is_ok());
+    for extra in [
+        r#""scrollY":"1""#,
+        r#""scrollY":null"#,
+        r#""scrollY":1e999"#,
+        r#""buttonState":-1"#,
+        r#""buttonState":4294967296"#,
+        r#""buttonState":1.5"#,
+    ] {
+        assert_eq!(parse_error(&event(1, mouse, extra)), ErrorCode::InvalidEvent, "{extra}");
+    }
+    assert_eq!(parse_error(&event(1, "", r#""scrollY":1"#)), ErrorCode::InvalidEvent, "커서 없는 스크롤");
+    assert_eq!(parse_error(&event(2, "", r#""scrollY":"x""#)), ErrorCode::UnsupportedVersion);
+}
+
+#[test]
+fn scroll_zooms_about_cursor_without_editing() {
+    let mut ui = Ui::new();
+    let before = ui.document_state();
+    let at = Vec2::new(310.0, 1777.0);
+    for amount in [1.0, -1.0, 0.25, -0.25] {
+        let (anchor, scale) = (ui.world(at), ui.s.camera().px_per_mm);
+        ui.send_ext("scroll", pointer(0, "mouse", at), 0, amount);
+        assert!((ui.s.camera().px_per_mm / scale - (0.15 * amount).exp()).abs() < 1e-9);
+        assert!(ui.px(anchor.x, anchor.y).distance(at) < 1e-6);
+    }
+    let camera = ui.s.camera();
+    ui.send_ext("scroll", pointer(0, "mouse", at), 0, 0.0);
+    assert_eq!(ui.s.camera(), camera);
+    for amount in [1e9, -1e9] {
+        ui.send_ext("scroll", pointer(0, "mouse", at), 0, amount);
+        assert!(ui.s.camera().is_valid(), "배율 한계를 지킨다");
+    }
+    // 다른 동작의 scrollY는 무시한다.
+    let camera = ui.s.camera();
+    ui.send_ext("hover", pointer(0, "mouse", at), 0, 5.0);
+    assert_eq!(ui.s.camera(), camera);
+    assert_eq!(ui.document_state(), before);
+}
+
+#[test]
+fn scroll_does_not_disturb_a_stroke() {
+    let mut ui = Ui::blank();
+    ui.tool("line");
+    let (p, q) = (ui.px(3.3, 4.4), ui.px(20.1, 4.4));
+    ui.send_ext("down", pointer(0, "mouse", p), 1, 0.0);
+    let camera = ui.s.camera();
+    ui.send_ext("scroll", pointer(0, "mouse", p), 1, 3.0);
+    assert_eq!(ui.s.camera(), camera);
+    ui.send_ext("up", pointer(0, "mouse", p), 0, 0.0);
+    ui.send_ext("down", pointer(0, "mouse", q), 1, 0.0);
+    ui.send_ext("up", pointer(0, "mouse", q), 0, 0.0);
+    let (a, b) = line(ui.last());
+    close(a, 3.3, 4.4);
+    close(b, 20.1, 4.4);
+}
+
+#[test]
+fn navigation_buttons_pan_and_never_commit() {
+    let (a, b) = (Vec2::new(500.0, 900.0), Vec2::new(620.0, 850.0));
+    for (tool, buttons) in [("mouse", 0x02), ("mouse", 0x04), ("mouse", 0x03), ("stylus", 0x20), ("stylus", 0x40)] {
+        let mut ui = Ui::blank();
+        ui.tool("line");
+        let before = ui.document_state();
+        let grabbed = ui.world(a);
+        ui.send_ext("down", pointer(0, tool, a), buttons, 0.0);
+        ui.send_ext("move", pointer(0, tool, b), buttons, 0.0);
+        assert!(ui.px(grabbed.x, grabbed.y).distance(b) < 1e-6, "잡은 점이 커서를 따른다: {buttons:#x}");
+        // 버튼을 먼저 놓으면 더 움직이지도, 점을 찍지도 않는다.
+        let camera = ui.s.camera();
+        ui.send_ext("move", pointer(0, tool, a), 0, 0.0);
+        assert_eq!(ui.s.camera(), camera);
+        ui.send_ext("up", pointer(0, tool, a), 0, 0.0);
+        assert_eq!(ui.document_state(), before);
+        assert_eq!(ui.s.hud()["pending"], false);
+        // 다음 일반 입력은 정상으로 돌아온다.
+        for x in [0.0, 20.0] {
+            let p = ui.px(x, 0.0);
+            ui.send_ext("down", pointer(0, tool, p), u32::from(tool == "mouse"), 0.0);
+            ui.send_ext("up", pointer(0, tool, p), 0, 0.0);
+        }
+        assert_eq!(ui.count(), 1);
+    }
+}
+
+#[test]
+fn button_pressed_mid_stroke_cancels_it() {
+    for ending in ["up", "cancel"] {
+        let mut ui = Ui::new();
+        let before = ui.document_state();
+        let (a, b) = (Vec2::new(100.0, 700.0), Vec2::new(1500.0, 1900.0));
+        ui.send_ext("down", pointer(0, "stylus", a), 0, 0.0);
+        ui.send_ext("move", pointer(0, "stylus", b), 0, 0.0);
+        let camera = ui.s.camera();
+        ui.send_ext("move", pointer(0, "stylus", b), 0x20, 0.0);
+        assert_eq!(ui.s.camera(), camera, "진입 순간에는 튀지 않는다");
+        ui.send_ext("move", pointer(0, "stylus", a), 0x20, 0.0);
+        assert_ne!(ui.s.camera(), camera);
+        ui.send_ext(ending, pointer(0, "stylus", a), 0, 0.0);
+        assert_eq!(ui.document_state(), before, "선택 상자를 확정하지 않는다");
+    }
+    // 이동 없이 떼는 순간에만 버튼이 보여도 확정하지 않는다.
+    let mut ui = Ui::blank();
+    ui.tool("line");
+    ui.send_ext("down", pointer(0, "stylus", Vec2::new(500.0, 900.0)), 0, 0.0);
+    ui.send_ext("up", pointer(0, "stylus", Vec2::new(500.0, 900.0)), 0x20, 0.0);
+    assert_eq!(ui.s.hud()["pending"], false);
+}
+
+#[test]
+fn other_buttons_and_fingers_keep_drawing() {
+    for (tool, buttons) in [("mouse", 0x01), ("mouse", 0x08), ("mouse", 0x10), ("finger", 0x02)] {
+        let mut ui = Ui::blank();
+        ui.tool("line");
+        let camera = ui.s.camera();
+        let p = Vec2::new(500.0, 900.0);
+        ui.send_ext("down", pointer(0, tool, p), buttons, 0.0);
+        ui.send_ext("up", pointer(0, tool, p), 0, 0.0);
+        assert_eq!(ui.s.hud()["pending"], true, "{tool} {buttons:#x}");
+        assert_eq!(ui.s.camera(), camera);
+    }
+}
+
+#[test]
+fn palm_does_not_interrupt_button_navigation() {
+    let mut ui = Ui::blank();
+    let (a, b) = (Vec2::new(500.0, 900.0), Vec2::new(560.0, 960.0));
+    let palm = pointer(9, "finger", Vec2::new(1400.0, 2200.0));
+    let grabbed = ui.world(a);
+    ui.send_ext("down", pointer(1, "stylus", a), 0x20, 0.0);
+    ui.send("pointerDown", 9, &[pointer(1, "stylus", a), palm.clone()]).unwrap();
+    ui.send("pointerUp", 9, &[pointer(1, "stylus", a), palm]).unwrap();
+    ui.send_ext("move", pointer(1, "stylus", b), 0x20, 0.0);
+    assert!(ui.px(grabbed.x, grabbed.y).distance(b) < 1e-6);
+}
+
+#[test]
+fn solid_view_orbits_with_buttons_and_zooms_with_scroll() {
+    let mut ui = Ui::new();
+    ui.s.set_view_mode("3d").unwrap();
+    let before = ui.document_state();
+    let at = Vec2::new(500.0, 900.0);
+    ui.send_ext("scroll", pointer(0, "mouse", at), 0, 1.0);
+    let near = ui.s.camera_3d().unwrap();
+    ui.send_ext("scroll", pointer(0, "mouse", at), 0, -1.0);
+    let far = ui.s.camera_3d().unwrap();
+    assert!((far.distance / near.distance - 0.15f64.exp()).abs() < 1e-9);
+    ui.send_ext("down", pointer(0, "mouse", at), 0x04, 0.0);
+    ui.send_ext("move", pointer(0, "mouse", at + Vec2::new(80.0, 0.0)), 0x04, 0.0);
+    ui.send_ext("up", pointer(0, "mouse", at), 0, 0.0);
+    let turned = ui.s.camera_3d().unwrap();
+    assert_ne!(turned.yaw, far.yaw);
+    assert_eq!((turned.target, turned.distance), (far.target, far.distance), "팬이 아니라 오빗이다");
+    assert_eq!(ui.document_state(), before);
+}
+
+#[test]
+fn docked_layout_fits_whole_surface_and_resize_keeps_view() {
+    let mut ui = Ui::new();
+    let overlaid = ui.s.camera();
+    ui.s.set_view_mode("barsOutside").unwrap();
+    assert_eq!(ui.s.camera(), overlaid, "배치를 알리는 것만으로 시점이 바뀌지 않는다");
+    assert_eq!(ui.s.hud()["mode"], "2d");
+    ui.s.set_viewport(1520, 1000, D);
+    assert_eq!(ui.s.camera(), overlaid, "도크를 여닫아도 중심과 줌을 유지한다");
+    ui.tool("fit");
+    let docked = ui.s.camera();
+    ui.s.set_view_mode("barsOverlay").unwrap();
+    ui.tool("fit");
+    assert!(docked.px_per_mm > ui.s.camera().px_per_mm, "막대가 밖에 있으면 더 크게 맞춘다");
+}

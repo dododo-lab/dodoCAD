@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">dodoCAD</string>
+
+    <string name="launch_motion">dodoCAD 시작 중</string>
+    <string name="launch_skip">건너뛰기</string>
+
+    <string name="menu">파일 메뉴</string>
+    <string name="file_new">새 도면</string>
+    <string name="file_sample">샘플 도면 열기</string>
+    <string name="file_open">열기</string>
+    <string name="file_save">저장</string>
+    <string name="file_import_dxf">DXF 가져오기</string>
+    <string name="file_export_dxf">DXF 내보내기</string>
+    <string name="file_export_pdf">PDF 내보내기</string>
+    <string name="file_export_stl">STL 내보내기 (mm)</string>
+    <string name="setting_haptics">햅틱 피드백</string>
+    <string name="setting_pen_only">펜으로만 그리기</string>
+    <string name="unsaved">저장하지 않은 변경 있음</string>
+    <string name="undo">실행 취소</string>
+    <string name="redo">다시 실행</string>
+    <string name="snap_settings">스냅 설정</string>
+    <string name="layers">레이어</string>
+    <string name="close">닫기</string>
+    <string name="cancel">취소</string>
+    <string name="pen_only">펜 전용</string>
+    <string name="inspector">인스펙터</string>
+    <string name="inspector_keypad">키패드</string>
+    <string name="inspector_collapse">인스펙터 접기</string>
+    <string name="state_expanded">펼침</string>
+    <string name="state_collapsed">접힘</string>
+    <string name="rail_tabs">도구 탭</string>
+    <string name="rail_tools">%1$s 도구</string>
+
+    <string name="discard_title">변경 내용을 버릴까요?</string>
+    <string name="discard_message">저장하지 않은 변경은 되돌릴 수 없습니다.</string>
+    <string name="discard_confirm">버리고 계속</string>
+
+    <string name="saved">저장했습니다</string>
+    <string name="save_failed">저장하지 못했습니다</string>
+    <string name="read_failed">파일을 읽지 못했습니다</string>
+    <string name="file_too_large">파일이 너무 큽니다</string>
+    <string name="deleted">삭제했습니다</string>
+    <string name="native_failed">CAD 엔진을 시작하지 못했습니다</string>
+
+    <string name="tab_draw">Draw</string>
+    <string name="tab_edit">Edit</string>
+    <string name="tab_measure">Measure</string>
+    <string name="tab_solid">3D</string>
+
+    <string name="tool_select">선택</string>
+    <string name="tool_line">선</string>
+    <string name="tool_polyline">폴리선</string>
+    <string name="tool_circle">원</string>
+    <string name="tool_arc">호</string>
+    <string name="tool_rectangle">사각형</string>
+    <string name="tool_text">문자</string>
+    <string name="tool_move">이동</string>
+    <string name="tool_copy">복사</string>
+    <string name="tool_rotate">회전</string>
+    <string name="tool_scale">배율</string>
+    <string name="tool_mirror">대칭</string>
+    <string name="tool_offset">옵셋</string>
+    <string name="tool_trim">자르기</string>
+    <string name="tool_fillet">모깎기</string>
+    <string name="tool_delete">삭제</string>
+    <string name="tool_distance">거리</string>
+    <string name="tool_angle">각도</string>
+    <string name="tool_radius">반경</string>
+    <string name="tool_area">면적</string>
+    <string name="tool_extrude">돌출</string>
+    <string name="tool_orbit">오빗</string>
+    <string name="tool_fit">맞춤</string>
+
+    <string name="snap_endpoint">끝점</string>
+    <string name="snap_midpoint">중간점</string>
+    <string name="snap_center">중심</string>
+    <string name="snap_quadrant">사분점</string>
+    <string name="snap_intersection">교차점</string>
+    <string name="snap_perpendicular">수직</string>
+    <string name="snap_grid">그리드</string>
+    <string name="snap_ortho">직교</string>
+    <string name="snap_polar">극좌표</string>
+
+    <string name="grid_step">그리드 간격 (mm)</string>
+    <string name="grid_step_value">그리드 간격 %1$s mm</string>
+
+    <string name="keypad">치수 입력</string>
+    <string name="field_length">길이</string>
+    <string name="field_angle">각도</string>
+    <string name="field_absolute">x,y</string>
+    <string name="field_relative">\@dx,dy</string>
+    <string name="field_height">높이</string>
+    <string name="field_scale">배율 (×)</string>
+    <string name="scale_input">배율 입력</string>
+    <string name="scale_badge">× 배율 입력</string>
+    <string name="key_backspace">지우기</string>
+    <string name="input_check">입력값을 확인하세요</string>
+    <string name="height_value">높이 %1$s mm</string>
+
+    <string name="guide_text">삽입 위치 지정</string>
+    <string name="guide_select">객체 선택</string>
+    <string name="guide_scale_base">기준점 지정</string>
+    <string name="guide_scale_value">드래그 또는 배율 입력</string>
+    <string name="guide_mirror_first">축 첫 점 지정</string>
+    <string name="guide_mirror_second">축 둘째 점 지정</string>
+
+    <string name="text_title">문자 입력</string>
+    <string name="text_place_at">%1$s · X %2$s  Y %3$s mm</string>
+    <string name="text_content">내용</string>
+    <string name="text_content_empty">내용을 입력하세요</string>
+    <string name="text_height">글자 높이 (mm)</string>
+    <string name="text_height_invalid">0보다 큰 높이를 입력하세요</string>
+    <string name="text_rotation">회전 각도 (°)</string>
+    <string name="text_place">배치</string>
+
+    <string name="add">추가</string>
+    <string name="layer_add">레이어 추가</string>
+    <string name="layer_name">레이어 이름</string>
+    <string name="layer_color">색상</string>
+    <string name="layer_delete">%1$s 삭제</string>
+    <string name="layer_delete_message">‘%1$s’ 레이어를 지우고 형상을 ‘%2$s’ 레이어로 옮깁니다. 실행 취소로 되돌릴 수 있습니다.</string>
+    <string name="layer_delete_last">마지막 레이어는 삭제할 수 없습니다</string>
+    <string name="color_outline">외곽</string>
+    <string name="color_holes">볼트 홀</string>
+    <string name="color_center">중심선</string>
+    <string name="color_dimension">치수</string>
+    <string name="color_hidden">숨은선</string>
+    <string name="color_auxiliary">보조선</string>
+    <string name="color_hatch">해치</string>
+    <string name="color_note">주석</string>
+    <string name="layer_show">%1$s 표시</string>
+    <string name="layer_lock">%1$s 잠금</string>
+    <string name="layer_activate">%1$s 레이어에 그리기</string>
+    <string name="viewport">도면 영역</string>
+</resources>
