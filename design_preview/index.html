@@ -23,6 +23,12 @@
 <div id="hint" role="status"></div><div id="rail"></div>
 <button id="coords" title="치수 입력"></button>
 <label id="height" hidden><span>높이</span> <input type="range" min="1" max="65" value="18" step="0.01"><output>18.00 mm</output></label>
+<div id="capture" hidden role="group" aria-label="PDF 영역 지정">
+  <span id="captureInfo" role="status"></span>
+  <div><button id="saveArea" hidden>PDF 저장</button><button id="retryArea" hidden>다시 지정</button><button id="exitArea">취소</button></div>
+</div>
+<span id="measure" hidden></span>
+<div id="notice" role="status" hidden></div>
 <aside id="panel" hidden></aside>
 </div>
 <aside id="dock" aria-label="인스펙터" hidden></aside>
@@ -42,6 +48,15 @@
 </form>
 </dialog>
 <input hidden type="file" id="drawing">
+<dialog id="pdfFile" aria-labelledby="fileHeading">
+  <h2 id="fileHeading">PDF 저장 위치 선택</h2>
+  <p id="fileSummary"></p>
+  <form method="dialog">
+    <label>다운로드 폴더 · 파일 이름<input required value="Bracket_01.pdf" pattern=".+[.]pdf" title=".pdf로 끝나는 파일 이름을 입력하세요"></label>
+    <p>저장창 미리보기입니다. 실제 파일은 생성되지 않습니다.</p>
+    <div class="actions"><button type="button" id="dismissFile">취소</button><button value="save">저장</button></div>
+  </form>
+</dialog>
 <dialog id="settings" aria-labelledby="settingsTitle">
   <div class="settingsHead"><h2 id="settingsTitle">앱 설정</h2><small>v0.5.0</small><button id="closePrefs" aria-label="닫기">×</button></div>
   <div class="prefsBody">

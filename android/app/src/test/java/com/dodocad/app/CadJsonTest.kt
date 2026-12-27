@@ -7,6 +7,8 @@ import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.CadTouchEvent
 import com.dodocad.app.bridge.LayerInfo
 import com.dodocad.app.bridge.LayerState
+import com.dodocad.app.bridge.PdfDraftSize
+import com.dodocad.app.bridge.PdfRegion
 import com.dodocad.app.bridge.SnapKind
 import com.dodocad.app.ui.components.guide
 import com.dodocad.app.viewmodel.ToolTab
@@ -39,6 +41,22 @@ class CadJsonTest {
         // v1.0 응답에 없는 키는 기본값으로 읽는다.
         assertEquals(10.0, hud.gridStepMm, 0.0)
         assertNull(hud.textPrompt)
+        assertNull(hud.pdfRegion)
+        assertNull(hud.pdfDraftSize)
+    }
+
+    @Test
+    fun parsesPdfRegionAndDraft() {
+        val base = """"selection":[],"dimension":null"""
+        val region = """{"minX":-60,"minY":-40,"maxX":60,"maxY":40,"widthMm":120,"heightMm":80}"""
+        val confirmed = hud("pdfArea", """$base,"pending":true,"pdfRegion":$region,"pdfDraftSize":null""")
+        assertTrue(confirmed.capturingPdf && confirmed.pending)
+        assertEquals(PdfRegion(-60.0, -40.0, 60.0, 40.0, 120.0, 80.0), confirmed.pdfRegion)
+        assertNull(confirmed.pdfDraftSize)
+        val dragging = hud("pdfArea", """$base,"pdfRegion":null,"pdfDraftSize":{"widthMm":3.5,"heightMm":0}""")
+        assertNull(dragging.pdfRegion)
+        assertEquals(PdfDraftSize(3.5, 0.0), dragging.pdfDraftSize)
+        assertFalse(hud("select", base).capturingPdf)
     }
 
     private fun hud(tool: String, extra: String) = CadJson.hud(
@@ -97,6 +115,8 @@ class CadJsonTest {
         val rotate = edit.indexOf(CadTool.Rotate)
         assertEquals(listOf(CadTool.Scale, CadTool.Mirror), edit.subList(rotate + 1, rotate + 3))
         for (tool in CadTool.entries) assertEquals(tool, CadTool.of(tool.id))
+        assertEquals(24, CadTool.entries.size)
+        assertTrue("영역 지정은 파일 메뉴에만 있다", ToolTab.entries.none { CadTool.PdfArea in it.tools })
     }
 
     @Test

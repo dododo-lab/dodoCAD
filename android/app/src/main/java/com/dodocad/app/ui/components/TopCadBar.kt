@@ -61,6 +61,12 @@ class TopBarActions(
     val open: () -> Unit,
     val importDrawing: () -> Unit,
     val export: (ExportKind) -> Unit,
+    /** 설정한 기본 범위의 PDF. */
+    val exportPdf: () -> Unit,
+    /** 설정과 관계없이 영역을 지정하는 PDF. */
+    val exportPdfArea: () -> Unit,
+    /** 캡처 막대의 'PDF 저장'. */
+    val savePdfArea: () -> Unit,
     val setSolid: (Boolean) -> Unit,
     val undo: () -> Unit,
     val redo: () -> Unit,
@@ -76,6 +82,7 @@ class TopBarActions(
 /**
  * @param narrow 참이면 실행 취소·다시 실행을 파일 메뉴로 옮긴다.
  * @param inspectorFocus 인스펙터를 접은 뒤 키보드 초점이 돌아올 곳.
+ * @param menuFocus PDF 영역 지정을 마친 뒤 키보드 초점이 돌아올 곳.
  */
 @Composable
 fun TopCadBar(
@@ -84,13 +91,14 @@ fun TopCadBar(
     narrow: Boolean,
     actions: TopBarActions,
     inspectorFocus: FocusRequester,
+    menuFocus: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier.fillMaxWidth().height(layout.topBar).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FileMenu(state, narrow, actions)
+        FileMenu(state, narrow, actions, menuFocus)
         Row(
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -217,7 +225,7 @@ private fun ModeSwitch(solid: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun FileMenu(state: CadUiState, narrow: Boolean, actions: TopBarActions) {
+private fun FileMenu(state: CadUiState, narrow: Boolean, actions: TopBarActions, focus: FocusRequester) {
     var open by remember { mutableStateOf(false) }
 
     @Composable
@@ -231,7 +239,7 @@ private fun FileMenu(state: CadUiState, narrow: Boolean, actions: TopBarActions)
         },
     )
     Box {
-        BarButton(CadIcons.Menu, R.string.menu) { open = true }
+        BarButton(CadIcons.Menu, R.string.menu, Modifier.focusRequester(focus)) { open = true }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             if (narrow) {
                 item(R.string.undo, state.hud.canUndo, action = actions.undo)
@@ -245,7 +253,8 @@ private fun FileMenu(state: CadUiState, narrow: Boolean, actions: TopBarActions)
             item(R.string.file_save) { actions.export(ExportKind.Document) }
             HorizontalDivider()
             item(R.string.file_export_dxf) { actions.export(ExportKind.Dxf) }
-            item(R.string.file_export_pdf) { actions.export(ExportKind.Pdf) }
+            item(R.string.file_export_pdf, icon = CadIcons.Pdf, action = actions.exportPdf)
+            item(R.string.file_export_pdf_area, icon = CadIcons.Pdf, action = actions.exportPdfArea)
             item(R.string.file_export_stl) { actions.export(ExportKind.Stl) }
             HorizontalDivider()
             item(R.string.settings, icon = CadIcons.Settings, action = actions.openSettings)

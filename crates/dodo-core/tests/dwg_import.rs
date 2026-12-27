@@ -112,7 +112,7 @@ fn every_generation_keeps_shape_layers_and_korean() {
         }
         let center = doc.layers().iter().find(|l| l.name == CENTER).unwrap();
         assert_eq!((center.color, center.line_type), ([255, 0, 0], LineType::Center), "{version:?}");
-        assert_eq!(warnings, ["객체 1개를 선분 또는 평면으로 변환했습니다. (곡선 근사 1개)"], "{version:?}");
+        assert!(warnings.is_empty(), "{version:?}: {warnings:?}");
     }
 }
 
@@ -142,7 +142,7 @@ fn r12_is_read() {
     let g = geometries(&doc);
     assert!(matches!(g[0], Geometry::Line { a, b } if near(*a, 0.0, 0.0) && near(*b, 30.0, 40.0)));
     assert!(matches!(g[1], Geometry::Circle { center, radius } if near(*center, 5.0, 6.0) && *radius == 7.0));
-    assert!(has(&warnings, "도면 단위가 없어 mm로 열었습니다."), "{warnings:?}");
+    assert!(warnings.is_empty(), "Unitless(0)는 경고 없이 mm로 연다: {warnings:?}");
 }
 
 #[test]
@@ -184,12 +184,16 @@ fn units_scale_lengths_once() {
             if vertices[0].bulge == 1.0 && eq(vertices[1].point.x, 2.0)));
         assert!(matches!(g[4], Geometry::Line { a, b } if eq(a.x, 5.0) && eq(b.x, 6.0)));
     }
-    for (code, text) in [(0, "도면 단위가 없어 mm로 열었습니다."), (18, "INSUNITS 18")] {
+    for (code, text) in [(0, ""), (18, "INSUNITS 18")] {
         let mut source = with([line(0.0, 0.0, 7.0, 0.0)]);
         source.header.insertion_units = code;
         let (doc, warnings) = open(&source);
         assert!(matches!(geometries(&doc)[0], Geometry::Line { b, .. } if b.x == 7.0));
-        assert!(has(&warnings, text), "{warnings:?}");
+        if text.is_empty() {
+            assert!(warnings.is_empty(), "INSUNITS 0은 경고 없이 mm: {warnings:?}");
+        } else {
+            assert!(has(&warnings, text), "{warnings:?}");
+        }
     }
 }
 
@@ -247,7 +251,7 @@ fn layer_state_and_entity_styles() {
     // 동결 레이어에 놓은 블록은 내용이 다른 레이어여도 보이지 않는다.
     assert!((20..23).all(|x| !at(f64::from(x)).visible));
     assert!(doc.layers().iter().all(|l| l.name != "0"), "쓰지 않은 0 레이어는 옮기지 않는다");
-    assert!(has(&warnings, "별도 레이어"), "{warnings:?}");
+    assert!(warnings.is_empty(), "색상 분리 레이어는 경고하지 않는다: {warnings:?}");
 }
 
 #[test]
@@ -284,7 +288,7 @@ fn heavy_polylines_and_z_projection() {
     let (doc, warnings) = open(&with([EntityType::Polyline3D(space)]));
     let Geometry::Polyline { vertices, closed: false } = geometries(&doc)[0] else { panic!() };
     assert!(vertices.len() == 3 && near(vertices[2].point, 20.0, 1.0));
-    assert_eq!(warnings, ["객체 1개를 선분 또는 평면으로 변환했습니다. (Z 좌표 투영 1개)"]);
+    assert_eq!(warnings, ["Z 좌표가 있는 객체 1개를 2D 평면에 투영했습니다."]);
 }
 
 #[test]
@@ -341,7 +345,7 @@ fn hatch_becomes_closed_construction_boundaries() {
     assert!(doc.entities().all(|e| e.construction && e.geometry.is_closed()));
     let size = |i: usize| geometries(&doc)[i].bbox().max - geometries(&doc)[i].bbox().min;
     assert!(near(size(0), 10.0, 10.0) && near(size(1), 4.0, 4.0));
-    assert_eq!(warnings, ["해치·솔리드 1개의 채움과 무늬를 빼고 경계만 옮겼습니다."]);
+    assert!(warnings.is_empty(), "해치 경계 정상 변환은 경고하지 않는다: {warnings:?}");
 }
 
 #[test]
@@ -396,7 +400,7 @@ fn insert_transform_order_and_arrays() {
     assert!(matches!(g[9], Geometry::Polyline { closed: true, .. }), "비균일 축척의 원은 곡선으로 근사한다");
     assert!(near(g[9].bbox().max, 3.0, -99.0));
     assert!(matches!(g[10], Geometry::Line { b, .. } if near(*b, -1.0, -200.0)));
-    assert!(has(&warnings, "곡선 근사 1개"), "{warnings:?}");
+    assert!(warnings.is_empty(), "비균일 곡선 근사는 경고하지 않는다: {warnings:?}");
 }
 
 #[test]
@@ -465,7 +469,7 @@ fn dimension_uses_its_block_or_definition_points() {
     let (doc, warnings) = open(&source);
     assert_eq!(doc.entities().len(), 3, "표시 블록만 펼치고 정의점으로 다시 그리지 않는다");
     assert!(doc.entities().all(|e| e.construction && !matches!(e.geometry, Geometry::Dimension { .. })));
-    assert_eq!(warnings, ["치수 1개를 선과 문자로 분해했습니다."], "정의점 표시는 미지원으로 세지 않는다");
+    assert!(warnings.is_empty(), "치수 블록 전개는 경고하지 않는다: {warnings:?}");
 
     let (doc, _) = open(&with([dimension("")]));
     let d = doc.entities().find(|e| matches!(e.geometry, Geometry::Dimension { .. })).unwrap();
@@ -579,7 +583,7 @@ fn invisible_objects_and_attributes() {
     hidden.common.invisible = true;
     let (doc, warnings) = open(&with([EntityType::Line(hidden), line(0.0, 0.0, 1.0, 0.0)]));
     assert_eq!(doc.entities().len(), 1);
-    assert_eq!(warnings, ["숨겨진 객체 1개를 제외했습니다."]);
+    assert!(warnings.is_empty(), "숨겨진 객체 제외는 경고하지 않는다: {warnings:?}");
 
     let mut source = drawing(DxfVersion::AC1032);
     add_block(&mut source, "표제", point(0.0, 0.0), [line(0.0, 0.0, 9.0, 0.0)]).unwrap();

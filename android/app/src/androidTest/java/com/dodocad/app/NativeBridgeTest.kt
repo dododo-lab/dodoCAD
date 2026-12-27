@@ -9,6 +9,7 @@ import com.dodocad.app.bridge.CadTextPrompt
 import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.CadTouchEvent
 import com.dodocad.app.bridge.DimensionField
+import com.dodocad.app.bridge.HudState
 import com.dodocad.app.bridge.LayerProperty
 import java.lang.reflect.Modifier
 import org.junit.Assert.assertArrayEquals
@@ -85,7 +86,7 @@ class NativeBridgeTest {
             val dwg = InstrumentationRegistry.getInstrumentation().context.assets.open("sample.dwg").use { it.readBytes() }
             val imported = bridge.importDwg(dwg)
             assertTrue(imported.error?.message, imported.ok)
-            assertEquals(1, imported.warnings.size)
+            assertTrue("표본 DWG는 경고 없이 열려야 한다: ${imported.warnings}", imported.warnings.isEmpty())
             assertEquals(listOf("외곽선", "중심선"), CadJson.layers(bridge.layersJson())!!.layers.map { it.name })
             val opened = checkNotNull(bridge.exportDocument())
             assertTrue(String(opened).contains("도면 표본"))
@@ -95,20 +96,124 @@ class NativeBridgeTest {
                 assertTrue(error.message.isNotEmpty())
             }
             assertArrayEquals("실패해도 열려 있던 도면은 그대로다", opened, bridge.exportDocument())
-            assertTrue(String(checkNotNull(bridge.exportPdf()), Charsets.ISO_8859_1).startsWith("%PDF-1.4\n"))
+            // 한글이 들어 있는 도면의 PDF는 Android 시스템 글꼴의 벡터 외곽선(Form XObject)을 포함해야 한다.
+            val dwgPdf = String(checkNotNull(bridge.exportPdf()), Charsets.ISO_8859_1)
+            assertTrue(dwgPdf.startsWith("%PDF-1.4\n"))
+            assertTrue("한글 벡터 글리프 Form XObject 누락", dwgPdf.contains("/Subtype /Form"))
+            assertTrue("PDF 내보내기 한글 경고 없음", CadJson.hud(bridge.hudJson())!!.warnings.isEmpty())
         } finally {
             bridge.close()
             bridge.close()
         }
         assertEquals("INVALID_HANDLE", CadJson.response(bridge.hudJson()).error?.code)
         assertNull(bridge.exportPdf())
+        assertNull(bridge.exportPdfWithOptions(options("all")))
         assertEquals("INVALID_HANDLE", bridge.importDwg(ByteArray(8)).error?.code)
+    }
+
+    private fun options(
+        scope: String,
+        orientation: String = "auto",
+        frame: Boolean = true,
+        color: String = "color",
+        region: String? = null,
+    ) = """{"scope":"$scope","orientation":"$orientation","showFrame":$frame,"colorMode":"$color"${
+        region?.let { ""","region":$it""" }.orEmpty()
+    }}"""
+
+    /** v1.4에서 추가한 영역·선택·흑백 PDF. */
+    @Test
+    fun exportsPdfWithOptions() {
+        val bridge = checkNotNull(CadNativeBridge.create(2f))
+        fun hud() = checkNotNull(CadJson.hud(bridge.hudJson()))
+        fun pdf(json: String) = String(checkNotNull(bridge.exportPdfWithOptions(json)) { "$json: ${hud().lastError}" }, Charsets.ISO_8859_1)
+        try {
+            // 기본 옵션은 기존 내보내기와 같은 파일이다.
+            assertArrayEquals(bridge.exportPdf(), bridge.exportPdfWithOptions(options("all")))
+            assertNull("선택이 없으면 실패한다", bridge.exportPdfWithOptions(options("selection")))
+            assertEquals("NOT_FOUND", hud().lastError?.code)
+            assertNull("영역이 없으면 실패한다", bridge.exportPdfWithOptions(options("region")))
+            assertNull(hud().pdfRegion)
+
+            bridge.setTool(CadTool.Text)
+            assertTrue(bridge.submitDimension(DimensionField.Absolute, "0,0").ok)
+            assertTrue(bridge.submitText("볼트 체결부", 7.0, 0.0).ok)
+            bridge.setTool(CadTool.Select)
+
+            val area = """{"minX":-60,"minY":-40,"maxX":60,"maxY":40}"""
+            val bare = pdf(options("region", "landscape", frame = false, color = "monochrome", region = area))
+            assertTrue(bare.startsWith("%PDF-1.4\n") && bare.endsWith("%%EOF\n"))
+            assertTrue(bare.contains("/MediaBox [0 0 841.89 595.276]"))
+            assertTrue("클립", bare.contains(" re W n\n"))
+            assertTrue("한글 Form XObject", bare.contains("/Subtype /Form") && bare.contains(" Do\n"))
+            val inks = Regex("(?m)^(.+) RG$").findAll(bare).map { it.groupValues[1] }.toSet()
+            assertEquals("흑백은 한 잉크다", setOf("0.0902 0.1373 0.2"), inks)
+            assertTrue("${hud().warnings}", hud().warnings.isEmpty())
+            assertTrue(pdf(options("region", "portrait", region = area)).contains("/MediaBox [0 0 595.276 841.89]"))
+
+            for (bad in listOf(
+                "{",
+                options("page"),
+                options("all", "up"),
+                options("region", region = "null"),
+                options("region", region = """{"minX":60,"minY":-40,"maxX":-60,"maxY":40}"""),
+                options("region", region = """{"minX":0,"minY":0,"maxX":0.000001,"maxY":40}"""),
+            )) {
+                assertNull(bad, bridge.exportPdfWithOptions(bad))
+                assertNotNull(hud().lastError)
+            }
+        } finally {
+            bridge.close()
+        }
+    }
+
+    /** 확정한 영역은 HUD로 알리고, 창 없이도 두 점으로 지정할 수 있다. */
+    @Test
+    fun pdfAreaToolReportsItsState() {
+        val bridge = checkNotNull(CadNativeBridge.create(2f))
+        fun hud(): HudState {
+            // 동기 호출이 앞선 비동기 명령의 처리를 기다려 준다.
+            checkNotNull(bridge.exportDocument())
+            return checkNotNull(CadJson.hud(bridge.hudJson()))
+        }
+        fun tap(x: Float, y: Float, time: Long) {
+            val finger = listOf(CadPointer(0, "finger", x, y, 1f))
+            bridge.touch(CadTouchEvent("down", 0, time, finger))
+            bridge.touch(CadTouchEvent("up", 0, time + 1, finger))
+        }
+        try {
+            bridge.setTool(CadTool.PdfArea)
+            assertTrue(hud().run { capturingPdf && !pending && pdfRegion == null })
+            tap(300f, 200f, 10)
+            assertTrue(hud().run { pending && pdfRegion == null })
+            tap(100f, 120f, 20)
+            val region = checkNotNull(hud().pdfRegion)
+            assertTrue(region.minX < region.maxX && region.minY < region.maxY)
+            assertEquals(region.maxX - region.minX, region.widthMm, 1e-9)
+            assertNotNull(bridge.exportPdfWithOptions(options("region")))
+            assertNotNull("출력은 영역을 지우지 않는다", hud().pdfRegion)
+            bridge.setTool(CadTool.PdfArea)
+            assertNull(hud().pdfRegion)
+            bridge.setTool(CadTool.Select)
+            assertEquals(CadTool.Select, hud().tool)
+
+            // 왼쪽에서 오른쪽으로 끌어 고른 객체만 내보낸다.
+            assertNull(bridge.exportPdfWithOptions(options("selection")))
+            fun corner(at: Float) = listOf(CadPointer(0, "mouse", at, at, 1f))
+            bridge.touch(CadTouchEvent("down", 0, 30, corner(-4000f)))
+            bridge.touch(CadTouchEvent("move", -1, 40, corner(4000f)))
+            bridge.touch(CadTouchEvent("up", 0, 50, corner(4000f)))
+            assertTrue(hud().selection.isNotEmpty())
+            assertNotNull(bridge.exportPdfWithOptions(options("selection")))
+        } finally {
+            bridge.close()
+        }
     }
 
     /** 등록은 `JNI_OnLoad`가 이름과 시그니처까지 대조하므로, 로드에 성공하고 선언 수가 같으면 빠진 메서드가 없다. */
     @Test
     fun declaresEveryContractMethod() {
         val native = NativeBridge::class.java.declaredMethods.filter { Modifier.isNative(it.modifiers) }
-        assertEquals(27, native.size)
+        assertEquals(28, native.size)
     }
 }

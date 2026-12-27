@@ -234,6 +234,12 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     private var dialogRequests = 0
     private var submittingKeypad = false
 
+    /** PDF 영역 지정을 시작하기 직전의 도구. 지정하는 중에만 있다. */
+    private var toolBeforeCapture: CadTool? = null
+
+    /** 시스템 저장창의 결과를 기다리는 PDF 출력. */
+    private var pdfRequest: PdfExportRequest? = null
+
     @Volatile
     private var autosavedRevision = ""
     private val autosave = AtomicFile(File(application.filesDir, "autosave.dodo.json"))
@@ -325,6 +331,9 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
             )
         }
 
+        // 다른 도면을 여는 등 네이티브가 먼저 지정을 끝냈으면 되돌릴 도구도 잊는다.
+        if (previous.hud.capturingPdf && !hud.capturingPdf) toolBeforeCapture = null
+
         hud.haptic?.takeIf { it.id > seenHaptic }?.let {
             seenHaptic = it.id
             if (previous.settings.haptics) mutableHaptics.tryEmit(it.kind)
@@ -347,7 +356,8 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
             // 명령은 비동기라 이전 HUD가 한 번 더 올 수 있으므로 모드가 실제로 바뀐 순간에만 탭을 맞춘다.
             hud.solid && !state.hud.solid -> ToolTab.Solid
             !hud.solid && state.hud.solid && state.tab == ToolTab.Solid ->
-                ToolTab.entries.first { hud.tool in it.tools }
+                // 영역 지정은 어느 탭에도 없다.
+                ToolTab.entries.firstOrNull { hud.tool in it.tools } ?: ToolTab.Draw
             !had && has && hud.tool == CadTool.Select && state.tab != ToolTab.Edit -> {
                 tabBeforeSelection = state.tab
                 ToolTab.Edit
@@ -419,7 +429,9 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         requestFrames()
     }
 
+    /** PDF 영역을 지정하는 동안에는 화면 맞춤만 받는다. */
     fun selectTool(tool: CadTool) {
+        if (tool != CadTool.Fit && mutableState.value.hud.capturingPdf) return
         if (tool != CadTool.Fit) closeOverlay()
         send { setTool(tool) }
     }
@@ -447,10 +459,11 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         heights.trySend(documentSerial to mm)
     }
 
-    /** 뒤로 가기: 오버레이 패널 → 임시 작도 → 선택 해제 → 선택 도구 순서. 더 닫을 것이 없으면 거짓. */
+    /** 뒤로 가기: PDF 영역 지정 → 오버레이 패널 → 임시 작도 → 선택 해제 → 선택 도구 순서. 더 닫을 것이 없으면 거짓. */
     fun back(): Boolean {
         val s = mutableState.value
         when {
+            s.hud.capturingPdf -> cancelPdfArea()
             s.panel != CadPanel.None && !s.docked -> closeOverlay()
             s.hud.solid -> setSolid(false)
             s.hud.pending -> send { setTool(s.hud.tool) }
@@ -691,22 +704,126 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
                     ExportKind.Stl -> native.exportStl()
                     ExportKind.Pdf -> native.exportPdf()
                 } ?: return@withContext null
-                val output = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
-                    ?: throw IOException("열 수 없는 위치: $uri")
-                output.use { it.write(data) }
+                write(uri, data)
                 displayName(uri)
             }
             refresh()
             // 실패 이유는 HUD의 lastError가 알린다.
             if (name != null) {
                 if (kind == ExportKind.Document) mutableState.update { it.copy(title = name, savedRevision = revision) }
-                val warnings = if (kind == ExportKind.Document) emptyList() else mutableState.value.hud.warnings
-                if (warnings.isEmpty()) {
-                    pendingMessages.trySend(CadMessage(text(R.string.saved)))
-                } else {
-                    warn(warnings, "${text(R.string.saved)} · ")
-                }
+                announceSaved(if (kind == ExportKind.Document) emptyList() else mutableState.value.hud.warnings)
             }
+        }
+
+    private fun announceSaved(warnings: List<String>) {
+        if (warnings.isEmpty()) {
+            pendingMessages.trySend(CadMessage(text(R.string.saved)))
+        } else {
+            warn(warnings, "${text(R.string.saved)} · ")
+        }
+    }
+
+    /** 스트림을 닫는 데까지 성공해야 돌아온다. */
+    private fun write(uri: Uri, data: ByteArray) {
+        val output = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
+            ?: throw IOException("열 수 없는 위치: $uri")
+        output.use { it.write(data) }
+    }
+
+    // ── PDF 출력 ────────────────────────────────────────────────
+
+    /** 설정한 기본 범위로 시작한다. 참이면 곧바로 시스템 저장창을 열어야 한다. */
+    fun startPdfExport(): Boolean {
+        val scope = mutableState.value.settings.pdfScope
+        if (scope != PdfExportScope.Region) return preparePdf(scope)
+        startPdfArea()
+        return false
+    }
+
+    /** 2D 도면에서 내보낼 영역을 지정하기 시작한다. 객체 선택은 그대로 둔다. */
+    fun startPdfArea() {
+        refresh()
+        val hud = mutableState.value.hud
+        if (busyJobs > 0 || pdfRequest != null || hud.capturingPdf) return
+        toolBeforeCapture = hud.tool
+        closeOverlay()
+        send { setTool(CadTool.PdfArea) }
+    }
+
+    /** 찍은 점과 영역을 지우고 지금 배율에서 다시 기다린다. */
+    fun retryPdfArea() {
+        // 취소한 직후의 늦은 누름이 되돌릴 도구 없이 다시 들어가지 않게 한다.
+        if (toolBeforeCapture == null || busyJobs > 0 || pdfRequest != null) return
+        send { setTool(CadTool.PdfArea) }
+    }
+
+    /** 영역을 버리고 직전 도구와 보기로 돌아간다. */
+    fun cancelPdfArea() {
+        if (busyJobs > 0) return
+        val previous = toolBeforeCapture ?: return
+        toolBeforeCapture = null
+        send { setTool(toolAfterCapture(previous, mutableState.value.hud)) }
+    }
+
+    /** 확정한 영역으로 저장을 요청한다. 참이면 시스템 저장창을 열어야 한다. */
+    fun savePdfArea(): Boolean = preparePdf(PdfExportScope.Region)
+
+    /** 저장창을 열기 직전의 대상과 설정을 고정한다. 이미 기다리는 요청이 있으면 받지 않는다. */
+    private fun preparePdf(scope: PdfExportScope): Boolean {
+        if (bridge == null || busyJobs > 0 || pdfRequest != null) return false
+        refresh()
+        val s = mutableState.value
+        val request = PdfExportRequest.of(scope, s.settings, s.hud)
+        if (request == null) {
+            val reason = if (scope == PdfExportScope.Region) R.string.pdf_area_missing else R.string.pdf_selection_empty
+            pendingMessages.trySend(CadMessage(text(reason)))
+            return false
+        }
+        pdfRequest = request
+        return true
+    }
+
+    /** 저장창을 열 수 없는 기기에서 요청을 거둔다. */
+    fun failPdfExport() {
+        pdfRequest = null
+        pendingMessages.trySend(CadMessage(text(R.string.pdf_save_failed), error = true))
+    }
+
+    /** 저장창의 결과. 취소(`null`)하면 요청만 거두고 지정한 영역은 남긴다. */
+    fun finishPdfExport(uri: Uri?) {
+        val request = pdfRequest
+        pdfRequest = null
+        val native = bridge
+        if (uri == null || native == null) return
+        viewModelScope.launch {
+            savePdf(native, uri, request)
+            startReplacement()
+        }
+    }
+
+    /** 실패하면 같은 영역으로 다시 시도할 수 있게 도구와 영역을 그대로 둔다. 도면의 제목과 저장 상태는 바꾸지 않는다. */
+    private suspend fun savePdf(native: CadNativeBridge, uri: Uri, request: PdfExportRequest?) =
+        runBusy(R.string.pdf_save_failed) {
+            refresh()
+            // 저장창에 있는 동안 앱이 다시 시작됐거나 다른 도면을 열었으면 엉뚱한 내용을 쓰지 않는다.
+            if (request == null || !request.matches(mutableState.value.hud)) {
+                pendingMessages.trySend(CadMessage(text(R.string.pdf_request_stale), error = true))
+                return@runBusy
+            }
+            val written = withContext(commands) {
+                val data = native.exportPdfWithOptions(request.toJson()) ?: return@withContext false
+                if (data.isEmpty()) throw IOException("빈 PDF")
+                write(uri, data)
+                true
+            }
+            refresh()
+            // 실패 이유는 HUD의 lastError가 알린다.
+            if (!written) return@runBusy
+            val hud = mutableState.value.hud
+            announceSaved(hud.warnings)
+            toolBeforeCapture = null
+            // 이미 선택 도구면 다시 고르지 않는다. 다시 고르면 선택이 풀린다.
+            if (hud.solid || hud.tool != CadTool.Select) send { setTool(CadTool.Select) }
         }
 
     fun suggestedName(kind: ExportKind): String =

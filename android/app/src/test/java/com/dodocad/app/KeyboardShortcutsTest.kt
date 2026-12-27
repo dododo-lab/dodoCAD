@@ -109,6 +109,15 @@ class KeyboardShortcutsTest {
     }
 
     @Test
+    fun pdfCaptureLocksEditing() {
+        val hud = HudState(canUndo = true, canRedo = true, selection = listOf(1), tool = CadTool.PdfArea)
+        for (state in listOf(CadUiState(hud = hud), CadUiState(hud = hud, panel = CadPanel.Keypad))) {
+            val all = plain.values + CadShortcut.Undo + CadShortcut.Redo + CadShortcut.Settings + CadShortcut.Keypad('1')
+            assertEquals(setOf(CadShortcut.Back, CadShortcut.Fit), all.filter { allowed(it, state) }.toSet())
+        }
+    }
+
+    @Test
     fun availabilityMatchesTouchControls() {
         val empty = CadUiState()
         for (s in listOf(CadShortcut.Undo, CadShortcut.Redo, CadShortcut.Delete, CadShortcut.Back)) {

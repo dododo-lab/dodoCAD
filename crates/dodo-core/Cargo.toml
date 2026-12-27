@@ -16,3 +16,4 @@ dxf = "0.6"
 spade = "2"
 acadrust = { version = "0.6.9", default-features = false }
 encoding_rs = "0.8"
+ttf-parser = "0.25"

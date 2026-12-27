@@ -3,7 +3,7 @@ package com.dodocad.app
 import android.view.Surface
 
 /**
- * JNI 계약 v1.3의 원형. 이름이나 시그니처를 바꾸면 `crates/dodo-android-bridge/src/jni_api.rs`도 함께 바꿔야 한다.
+ * JNI 계약 v1.4의 원형. 이름이나 시그니처를 바꾸면 `crates/dodo-android-bridge/src/jni_api.rs`도 함께 바꿔야 한다.
  * 앱 코드는 이 객체 대신 [com.dodocad.app.bridge.CadNativeBridge]를 사용한다.
  */
 object NativeBridge {
@@ -38,4 +38,5 @@ object NativeBridge {
     external fun nativeSetGridStep(handle: Long, stepMm: Double): String
     external fun nativeExportPdf(handle: Long): ByteArray?
     external fun nativeImportDwg(handle: Long, data: ByteArray): String
+    external fun nativeExportPdfWithOptions(handle: Long, optionsJson: String): ByteArray?
 }

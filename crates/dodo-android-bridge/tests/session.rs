@@ -1,7 +1,7 @@
 //! 터치·치수·도구 흐름을 JSON 계약 수준에서 검사한다.
 
 use dodo_android_bridge::protocol::{ApiError, ErrorCode, TouchEvent};
-use dodo_android_bridge::session::Session;
+use dodo_android_bridge::session::{Session, Tool};
 use dodo_core::{Geometry, Vec2, json_io, sample};
 use serde_json::{Value, json};
 
@@ -488,10 +488,10 @@ fn pdf_export_keeps_document_state() {
     ui.s.set_view_mode("2d").unwrap();
     assert_eq!(ui.document_state(), state);
 
-    // 빈 도면도 유효하며, 한글 도면명은 대체 경고를 남긴다.
+    // 빈 도면도 유효하며, 한글 도면명은 벡터 글리프로 출력하므로 경고가 없다.
     let mut blank = Ui::blank();
     assert!(blank.s.export_pdf().unwrap().starts_with(b"%PDF-1.4\n"));
-    assert_eq!(blank.s.warnings().len(), 1);
+    assert!(blank.s.warnings().is_empty(), "{:?}", blank.s.warnings());
 }
 
 #[test]
@@ -977,4 +977,333 @@ fn docked_layout_fits_whole_surface_and_resize_keeps_view() {
     ui.s.set_view_mode("barsOverlay").unwrap();
     ui.tool("fit");
     assert!(docked.px_per_mm > ui.s.camera().px_per_mm, "막대가 밖에 있으면 더 크게 맞춘다");
+}
+
+// ── PDF 영역 지정과 출력 옵션 ────────────────────────────────────
+
+/// 확정된 영역 `[minX, minY, maxX, maxY, widthMm, heightMm]`.
+fn pdf_region(ui: &Ui) -> Option<[f64; 6]> {
+    let hud = ui.s.hud();
+    let r = hud.as_object().unwrap().get("pdfRegion").expect("키는 항상 있다").clone();
+    (!r.is_null())
+        .then(|| ["minX", "minY", "maxX", "maxY", "widthMm", "heightMm"].map(|k| r[k].as_f64().expect("숫자 6개")))
+}
+
+fn assert_region(ui: &Ui, expected: [f64; 6]) {
+    let actual = pdf_region(ui).expect("확정된 영역");
+    assert!(actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-6), "{actual:?} != {expected:?}");
+}
+
+/// 오버레이가 렌더러에 넘기는 사각형의 두 모서리(px).
+fn frame_px(ui: &mut Ui) -> Option<(Vec2, Vec2)> {
+    ui.s.with_frame(|f| match f {
+        dodo_render::Frame::Plan(s) => s.overlay.selection_box.map(|b| (b.start_px, b.end_px)),
+        _ => panic!("2D가 아님"),
+    })
+}
+
+fn capture(ui: &mut Ui, a: (f64, f64), b: (f64, f64)) {
+    ui.tool("pdfArea");
+    let (a, b) = (ui.px(a.0, a.1), ui.px(b.0, b.1));
+    ui.drag_raw(a, b);
+}
+
+const REGION: [f64; 6] = [-60.0, -40.0, 60.0, 40.0, 120.0, 80.0];
+
+#[test]
+fn every_tool_name_round_trips() {
+    assert_eq!(Tool::ALL.len(), 24);
+    for (tool, name) in Tool::ALL {
+        assert_eq!((Tool::parse(name), tool.name()), (Some(tool), name));
+    }
+    assert_eq!(Tool::parse("pdfArea"), Some(Tool::PdfArea));
+}
+
+#[test]
+fn pdf_area_drag_works_in_every_direction() {
+    for (a, b) in [
+        ((-60.0, -40.0), (60.0, 40.0)),
+        ((60.0, 40.0), (-60.0, -40.0)),
+        ((-60.0, 40.0), (60.0, -40.0)),
+        ((60.0, -40.0), (-60.0, 40.0)),
+    ] {
+        let mut ui = Ui::new();
+        ui.tap_raw(60.0, 25.0);
+        let before = ui.document_state();
+        ui.tool("pdfArea");
+        assert_eq!((pdf_region(&ui), ui.s.hud()["pending"].clone()), (None, json!(false)));
+        assert!(ui.s.hud()["pdfDraftSize"].is_null() && frame_px(&mut ui).is_none());
+
+        let (p, q) = (ui.px(a.0, a.1), ui.px(b.0, b.1));
+        ui.send("down", 0, &[pointer(0, "finger", p)]).unwrap();
+        ui.send("move", -1, &[pointer(0, "finger", q)]).unwrap();
+        let hud = ui.s.hud();
+        assert!(hud["pdfRegion"].is_null(), "떼기 전에는 확정하지 않는다");
+        assert_eq!(hud["pending"], true);
+        assert!((hud["pdfDraftSize"]["widthMm"].as_f64().unwrap() - 120.0).abs() < 1e-6);
+        assert!((hud["pdfDraftSize"]["heightMm"].as_f64().unwrap() - 80.0).abs() < 1e-6);
+        assert!(hud["cursor"].is_null() && hud["badge"].is_null(), "스냅과 치수 배지를 쓰지 않는다");
+        let (s, e) = frame_px(&mut ui).unwrap();
+        assert!(s.distance(p) < 1e-6 && e.distance(q) < 1e-6);
+        ui.send("up", 0, &[pointer(0, "finger", q)]).unwrap();
+
+        assert_region(&ui, REGION);
+        let hud = ui.s.hud();
+        assert_eq!((hud["tool"].clone(), hud["pending"].clone()), (json!("pdfArea"), json!(true)));
+        assert!(hud["pdfDraftSize"].is_null());
+        assert_eq!(ui.document_state(), before, "객체 선택과 이력은 그대로다");
+    }
+}
+
+#[test]
+fn pdf_area_two_taps_survive_navigation() {
+    let mut ui = Ui::new();
+    ui.tool("pdfArea");
+    ui.tap_raw(60.0, -40.0);
+    assert_eq!((pdf_region(&ui), ui.s.hud()["pending"].clone()), (None, json!(true)));
+    let (s, e) = frame_px(&mut ui).expect("첫 점 표시");
+    assert!(((s + e) * 0.5).distance(ui.px(60.0, -40.0)) < 1e-6);
+    // 확대·이동 뒤에도 첫 점은 도면의 같은 자리에 있다.
+    ui.send_ext("scroll", pointer(0, "mouse", Vec2::new(300.0, 700.0)), 0, -2.0);
+    ui.tool("fit");
+    ui.tap_raw(-60.0, 40.0);
+    assert_region(&ui, REGION);
+    // 첫 점을 찍은 뒤 끌면 첫 점과 뗀 자리로 확정한다.
+    ui.tool("pdfArea");
+    ui.tap_raw(-60.0, -40.0);
+    let (a, b) = (ui.px(0.0, 0.0), ui.px(60.0, 40.0));
+    ui.drag_raw(a, b);
+    assert_region(&ui, REGION);
+}
+
+#[test]
+fn pdf_area_pinch_discards_only_the_drag() {
+    let mut ui = Ui::new();
+    ui.tool("pdfArea");
+    ui.tap_raw(-60.0, -40.0);
+    let (a, b) = (Vec2::new(600.0, 1200.0), Vec2::new(1000.0, 1200.0));
+    let camera = ui.s.camera();
+    ui.send("down", 0, &[pointer(0, "finger", a)]).unwrap();
+    ui.send("move", -1, &[pointer(0, "finger", a + Vec2::splat(90.0))]).unwrap();
+    assert!(!ui.s.hud()["pdfDraftSize"].is_null());
+    ui.send("pointerDown", 1, &[pointer(0, "finger", a), pointer(1, "finger", b)]).unwrap();
+    assert!(ui.s.hud()["pdfDraftSize"].is_null());
+    let (c, d) = (Vec2::new(500.0, 1300.0), Vec2::new(1100.0, 1300.0));
+    ui.send("move", -1, &[pointer(0, "finger", c), pointer(1, "finger", d)]).unwrap();
+    ui.send("pointerUp", 1, &[pointer(0, "finger", c), pointer(1, "finger", d)]).unwrap();
+    ui.send("move", -1, &[pointer(0, "finger", a)]).unwrap();
+    ui.send("up", 0, &[pointer(0, "finger", a)]).unwrap();
+    assert!(ui.s.camera().px_per_mm > camera.px_per_mm);
+    assert_eq!((pdf_region(&ui), ui.s.hud()["pending"].clone()), (None, json!(true)), "첫 점은 남는다");
+    // 취소된 입력도 점을 찍지 않는다.
+    ui.send("down", 0, &[pointer(0, "finger", a)]).unwrap();
+    ui.send("cancel", -1, &[pointer(0, "finger", a)]).unwrap();
+    assert_eq!(pdf_region(&ui), None);
+    ui.tap_raw(60.0, 40.0);
+    assert_region(&ui, REGION);
+}
+
+#[test]
+fn confirmed_pdf_region_is_reprojected_and_one_finger_pans() {
+    let mut ui = Ui::new();
+    capture(&mut ui, (-60.0, -40.0), (60.0, 40.0));
+    let matches_camera = |ui: &mut Ui| {
+        let (s, e) = frame_px(ui).unwrap();
+        s.distance(ui.px(-60.0, -40.0)) < 1e-6 && e.distance(ui.px(60.0, 40.0)) < 1e-6
+    };
+    assert!(matches_camera(&mut ui));
+    let first = frame_px(&mut ui).unwrap();
+    ui.send_ext("scroll", pointer(0, "mouse", Vec2::new(300.0, 700.0)), 0, 2.0);
+    assert!(matches_camera(&mut ui) && frame_px(&mut ui).unwrap() != first);
+    let grabbed = ui.world(Vec2::new(500.0, 900.0));
+    ui.drag_raw(Vec2::new(500.0, 900.0), Vec2::new(620.0, 1040.0));
+    assert!(ui.px(grabbed.x, grabbed.y).distance(Vec2::new(620.0, 1040.0)) < 1e-6);
+    ui.tap_raw(0.0, 0.0);
+    ui.s.set_viewport(2400, 1600, D);
+    ui.s.set_viewport(1600, 2400, D);
+    assert!(matches_camera(&mut ui));
+    assert_region(&ui, REGION);
+}
+
+#[test]
+fn pdf_area_retry_leave_and_replace_clear_the_region() {
+    let mut ui = Ui::new();
+    capture(&mut ui, (-60.0, -40.0), (60.0, 40.0));
+    ui.tool("fit");
+    assert_region(&ui, REGION);
+    let camera = ui.s.camera();
+    ui.tool("pdfArea");
+    assert_eq!((pdf_region(&ui), ui.s.hud()["pending"].clone()), (None, json!(false)), "다시 지정");
+    assert_eq!(ui.s.camera(), camera, "배율은 그대로다");
+
+    for leave in ["select", "line"] {
+        capture(&mut ui, (-60.0, -40.0), (60.0, 40.0));
+        ui.tool(leave);
+        assert_eq!((pdf_region(&ui), ui.s.hud()["pending"].clone()), (None, json!(false)));
+        assert!(frame_px(&mut ui).is_none());
+    }
+    capture(&mut ui, (-60.0, -40.0), (60.0, 40.0));
+    let document = ui.s.export_document().unwrap();
+    ui.s.import_document(&document).unwrap();
+    assert_eq!((pdf_region(&ui), ui.s.hud()["tool"].clone()), (None, json!("select")));
+
+    // 실패한 가져오기는 영역을 지우지 않는다.
+    capture(&mut ui, (-60.0, -40.0), (60.0, 40.0));
+    assert!(ui.s.import_document(b"{").is_err());
+    assert_region(&ui, REGION);
+}
+
+#[test]
+fn pdf_area_enters_plan_from_solid_and_restores_plan_tool() {
+    let mut ui = Ui::new();
+    ui.tool("circle");
+    ui.s.set_view_mode("3d").unwrap();
+    ui.tool("pdfArea");
+    assert_eq!((ui.s.hud()["mode"].clone(), ui.s.hud()["tool"].clone()), (json!("2d"), json!("pdfArea")));
+    capture(&mut ui, (-60.0, -40.0), (60.0, 40.0));
+    ui.s.set_view_mode("3d").unwrap();
+    assert_eq!(pdf_region(&ui), None);
+    ui.s.set_view_mode("2d").unwrap();
+    assert_eq!(ui.s.hud()["tool"], "circle", "영역 지정 대신 원래 도구를 되살린다");
+}
+
+#[test]
+fn degenerate_pdf_area_is_rejected_and_starts_over() {
+    let mut ui = Ui::new();
+    ui.tool("pdfArea");
+    ui.tap_raw(10.0, 10.0);
+    let p = ui.px(10.0, 10.0);
+    ui.send("down", 0, &[pointer(0, "finger", p)]).unwrap();
+    let error = ui.send("up", 0, &[pointer(0, "finger", p)]).unwrap_err();
+    assert_eq!(error.message, "영역이 너무 작습니다. 더 넓게 지정하세요");
+    assert_eq!((pdf_region(&ui), ui.s.hud()["pending"].clone()), (None, json!(false)));
+    // 높이가 없는 가로 드래그.
+    let q = p + Vec2::new(200.0, 0.0);
+    ui.send("down", 0, &[pointer(0, "finger", p)]).unwrap();
+    ui.send("move", -1, &[pointer(0, "finger", q)]).unwrap();
+    assert!(ui.send("up", 0, &[pointer(0, "finger", q)]).is_err());
+    assert_eq!(pdf_region(&ui), None);
+}
+
+fn pdf_options(scope: &str) -> Value {
+    json!({"scope": scope, "orientation": "auto", "showFrame": true, "colorMode": "color"})
+}
+
+fn export_with(ui: &mut Ui, options: &Value) -> Result<String, ApiError> {
+    ui.s.export_pdf_with_options(&options.to_string()).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+#[test]
+fn pdf_options_choose_scope_and_page() {
+    let mut ui = Ui::new();
+    let plain = ui.s.export_pdf().unwrap();
+    assert_eq!(ui.s.export_pdf_with_options(&pdf_options("all").to_string()).unwrap(), plain);
+
+    // 영역이 없으면 전체 도면으로 대신하지 않는다.
+    let missing = export_with(&mut ui, &pdf_options("region")).unwrap_err();
+    assert_eq!(
+        (missing.field.as_deref(), missing.message.as_str()),
+        (Some("region"), "PDF로 내보낼 영역을 먼저 지정하세요")
+    );
+    capture(&mut ui, (-60.0, -40.0), (60.0, 40.0));
+    let mut options = pdf_options("region");
+    options["showFrame"] = json!(false);
+    options["orientation"] = json!("landscape");
+    let session = export_with(&mut ui, &options).unwrap();
+    assert!(session.contains("/MediaBox [0 0 841.89 595.276]") && session.contains(" re W n\n"));
+    assert!(!session.contains("BT /F1 10 Tf"), "표제란이 없다");
+    // 명시한 영역이 세션 값보다 우선한다.
+    options["region"] = json!({"minX": 0, "minY": 0, "maxX": 30, "maxY": 60});
+    options["orientation"] = json!("auto");
+    let explicit = export_with(&mut ui, &options).unwrap();
+    assert!(explicit.contains("/MediaBox [0 0 595.276 841.89]"));
+    options["orientation"] = json!("portrait");
+    options["title"] = json!("Detail");
+    options["showFrame"] = json!(true);
+    let titled = export_with(&mut ui, &options).unwrap();
+    assert!(titled.contains("<44657461696C> Tj"));
+    assert_region(&ui, REGION);
+    // 전체 출력은 영역을 쓰지 않는다.
+    let mut all = pdf_options("all");
+    all["region"] = json!("무시한다");
+    assert_eq!(ui.s.export_pdf_with_options(&all.to_string()).unwrap(), plain);
+}
+
+#[test]
+fn pdf_options_export_the_current_selection() {
+    let mut ui = Ui::new();
+    let none = export_with(&mut ui, &pdf_options("selection")).unwrap_err();
+    assert_eq!((none.code, none.message.as_str()), (ErrorCode::NotFound, "내보낼 객체를 먼저 선택하세요"));
+    ui.tap_raw(-80.0, 0.0);
+    let id = ui.s.hud()["selection"][0].as_u64().expect("선택한 객체");
+    let mut options = pdf_options("selection");
+    options["colorMode"] = json!("monochrome");
+    let pdf = export_with(&mut ui, &options).unwrap();
+    assert!(pdf.contains("<456E7469746965732031> Tj"), "Entities 1");
+    // 숨기거나 지운 객체는 선택에서도 빠진다.
+    let layer = ui.s.doc().entity(id).unwrap().layer as i64;
+    ui.s.toggle_layer(layer, "visible", false).unwrap();
+    assert_eq!(export_with(&mut ui, &options).unwrap_err().code, ErrorCode::NotFound);
+    ui.s.toggle_layer(layer, "visible", true).unwrap();
+    ui.tap_raw(-80.0, 0.0);
+    assert!(export_with(&mut ui, &options).is_ok());
+    ui.tool("delete");
+    assert_eq!(export_with(&mut ui, &options).unwrap_err().code, ErrorCode::NotFound);
+}
+
+#[test]
+fn malformed_pdf_options_are_rejected() {
+    let mut ui = Ui::new();
+    capture(&mut ui, (-60.0, -40.0), (60.0, 40.0));
+    for text in ["", "{", "null", "[]", "{}", r#"["all","auto",true,"color"]"#] {
+        assert_eq!(ui.s.export_pdf_with_options(text).unwrap_err().code, ErrorCode::InvalidEvent, "{text}");
+    }
+    for key in ["scope", "orientation", "showFrame", "colorMode"] {
+        for bad in [None, Some(Value::Null), Some(json!("ALL")), Some(json!(1))] {
+            let mut options = pdf_options("all");
+            match bad {
+                Some(v) => options[key] = v,
+                None => drop(options.as_object_mut().unwrap().remove(key)),
+            }
+            assert_eq!(export_with(&mut ui, &options).unwrap_err().code, ErrorCode::InvalidEvent, "{options}");
+        }
+    }
+    let mut titled = pdf_options("all");
+    titled["title"] = json!(3);
+    assert!(export_with(&mut ui, &titled).is_err());
+    // 확정된 세션 영역이 있어도 잘못된 명시값을 대신하지 않는다.
+    for region in [
+        Value::Null,
+        json!([0, 0, 1, 1]),
+        json!({"minX": 0, "minY": 0, "maxX": 10}),
+        json!({"minX": "0", "minY": 0, "maxX": 10, "maxY": 10}),
+        json!({"minX": null, "minY": 0, "maxX": 10, "maxY": 10}),
+        json!({"minX": 10, "minY": 0, "maxX": 0, "maxY": 10}),
+        json!({"minX": 0, "minY": 0, "maxX": 10, "maxY": 1e-6}),
+        json!({"minX": -1.7e308, "minY": 0, "maxX": 1.7e308, "maxY": 10}),
+    ] {
+        let mut options = pdf_options("region");
+        options["region"] = region;
+        assert!(export_with(&mut ui, &options).is_err(), "{options}");
+    }
+    let overflow = r#"{"scope":"region","orientation":"auto","showFrame":true,"colorMode":"color",
+        "region":{"minX":0,"minY":0,"maxX":1e999,"maxY":10}}"#;
+    assert!(ui.s.export_pdf_with_options(overflow).is_err());
+    assert_region(&ui, REGION);
+}
+
+#[test]
+fn pdf_options_replace_warnings_only_on_success() {
+    let mut ui = Ui::blank();
+    ui.tool("text");
+    ui.tap(0.0, 0.0).unwrap();
+    ui.s.submit_text("볼트 \u{E000}", 5.0, 0.0).unwrap();
+    export_with(&mut ui, &pdf_options("all")).unwrap();
+    assert_eq!(ui.s.warnings().len(), 1);
+    assert!(export_with(&mut ui, &pdf_options("region")).is_err());
+    assert_eq!(ui.s.warnings().len(), 1);
+    let mut empty = pdf_options("region");
+    empty["region"] = json!({"minX": 500, "minY": 500, "maxX": 600, "maxY": 600});
+    export_with(&mut ui, &empty).unwrap();
+    assert!(ui.s.warnings().is_empty());
 }

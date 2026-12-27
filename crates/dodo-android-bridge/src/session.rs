@@ -5,11 +5,14 @@ use dodo_core::document::{layers, parse_hex};
 use dodo_core::geom::{left, norm_angle, path_area, unit};
 use dodo_core::snap::PointerOffset;
 use dodo_core::{
-    BoxMode, Camera2D, Camera3D, Command, DimensionKind, Document, Editor, EntityId, Geometry, LayerId, Mesh,
+    Aabb, BoxMode, Camera2D, Camera3D, Command, DimensionKind, Document, Editor, EntityId, Geometry, LayerId, Mesh,
     PolyVertex, Seg, Similarity, SnapHit, SnapKind, SnapQuery, SnapSettings, Vec2, dwg_io, dxf_io, edit, extrude,
-    json_io, pdf_io, sample, stl,
+    json_io,
+    pdf_io::{self, PdfOptions, PdfOrientation, PdfScope},
+    sample, stl,
 };
 use dodo_render::{Cursor, Frame, Loupe, Overlay, Scene2D, Scene3D, SelectionBox};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 type ApiResult<T = ()> = Result<T, ApiError>;
@@ -32,6 +35,10 @@ const SCALE_START_DP: f64 = 4.0;
 const DEFAULT_TEXT_HEIGHT_MM: f64 = 5.0;
 /// 스크롤 한 칸의 배율은 `exp(SCROLL_ZOOM)`이다.
 const SCROLL_ZOOM: f64 = 0.15;
+/// 이 값 이하의 폭이나 높이는 PDF 영역으로 받지 않는다(mm).
+const MIN_PDF_REGION_MM: f64 = 1e-6;
+/// PDF 영역의 첫 모서리에 찍는 사각형의 반폭.
+const PDF_CORNER_DP: f64 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -58,10 +65,12 @@ pub enum Tool {
     Extrude,
     Orbit,
     Fit,
+    /// PDF로 내보낼 영역 지정. 파일 메뉴에서만 들어간다.
+    PdfArea,
 }
 
 impl Tool {
-    const ALL: [(Self, &'static str); 23] = [
+    pub const ALL: [(Self, &'static str); 24] = [
         (Self::Select, "select"),
         (Self::Line, "line"),
         (Self::Polyline, "polyline"),
@@ -85,6 +94,7 @@ impl Tool {
         (Self::Extrude, "extrude"),
         (Self::Orbit, "orbit"),
         (Self::Fit, "fit"),
+        (Self::PdfArea, "pdfArea"),
     ];
     pub fn name(self) -> &'static str {
         Self::ALL.iter().find(|(t, _)| *t == self).map_or("select", |(_, n)| n)
@@ -159,6 +169,74 @@ enum LastEdit {
     Circle(EntityId),
 }
 
+/// PDF 영역 지정의 진행 상태. 객체 선택과 섞이지 않게 따로 두며 좌표는 모두 월드 mm다.
+#[derive(Debug, Clone, Copy, Default)]
+struct PdfCapture {
+    /// 탭으로 찍은 첫 모서리.
+    corner: Option<Vec2>,
+    /// 끄는 중인 두 모서리. 손을 떼기 전에는 확정하지 않는다.
+    drag: Option<(Vec2, Vec2)>,
+    region: Option<Aabb>,
+}
+
+/// `export_pdf_with_options`가 받는 JSON.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfRequest {
+    scope: ScopeName,
+    orientation: OrientationName,
+    show_frame: bool,
+    color_mode: ColorName,
+    /// 영역 출력에서만 해석한다. `null`은 생략이 아니라 잘못된 값이다.
+    #[serde(default, deserialize_with = "present")]
+    region: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ScopeName {
+    All,
+    Region,
+    Selection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum OrientationName {
+    Auto,
+    Landscape,
+    Portrait,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ColorName {
+    Color,
+    Monochrome,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegionRequest {
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+/// 객체만 구조체로 읽는다. serde는 순서가 맞는 배열도 받아 준다.
+fn object<T: serde::de::DeserializeOwned>(value: Value) -> serde_json::Result<T> {
+    use serde::de::Error;
+    if value.is_object() { serde_json::from_value(value) } else { Err(Error::custom("객체가 아닙니다")) }
+}
+
+/// 키가 있으면 `null`도 값으로 읽어 형식 오류를 숨기지 않는다.
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 struct Haptic {
     id: u64,
     kind: &'static str,
@@ -202,6 +280,7 @@ pub struct Session {
     text_prompt: Option<Vec2>,
     /// 배율 드래그를 시작한 점.
     scale_start: Option<Vec2>,
+    pdf: PdfCapture,
     length: Option<f64>,
     angle_lock: Option<f64>,
     last_edit: Option<LastEdit>,
@@ -242,6 +321,7 @@ impl Session {
             picks: vec![],
             text_prompt: None,
             scale_start: None,
+            pdf: PdfCapture::default(),
             length: None,
             angle_lock: None,
             last_edit: None,
@@ -324,11 +404,11 @@ impl Session {
         let height_dp = self.viewport.y / self.density;
         let (top, bottom) = match self.bars_overlay {
             false => (0.0, 60.0),
-            true if height_dp < 480.0 => (48.0, 96.0),
-            true => (56.0, 124.0),
+            true if height_dp < 480.0 => (56.0, 128.0),
+            true => (64.0, 148.0),
         };
         let bars = Vec2::new(0.0, ((top + bottom) * self.density).min(self.viewport.y * 0.6));
-        let mut camera = self.doc().fit_camera(self.viewport - bars, 24.0 * self.density);
+        let mut camera = self.doc().fit_camera(self.viewport - bars, 28.0 * self.density);
         camera.center.y += (top - bottom) * 0.5 * self.density / camera.px_per_mm;
         *self.editor.camera_mut() = camera;
         self.fitted = self.viewport.min_element() > 0.0;
@@ -452,6 +532,11 @@ impl Session {
             self.buzz("delete");
             return Ok(());
         }
+        // 같은 도구를 다시 골라도 처음부터 지정한다.
+        self.pdf = PdfCapture::default();
+        if tool == Tool::PdfArea && self.tool != Tool::PdfArea && self.mode == Mode::Plan {
+            self.plan_tool = self.tool;
+        }
         if tool.is_solid() != (self.mode == Mode::Solid) {
             self.switch_mode(if tool.is_solid() { Mode::Solid } else { Mode::Plan });
         }
@@ -488,6 +573,7 @@ impl Session {
         }
         let finished = self.finish_polyline();
         self.reset_command();
+        self.pdf = PdfCapture::default();
         self.switch_mode(mode);
         self.tool = if mode == Mode::Solid { Tool::Orbit } else { self.plan_tool };
         finished?;
@@ -498,7 +584,8 @@ impl Session {
     }
 
     fn switch_mode(&mut self, mode: Mode) {
-        if mode == Mode::Solid {
+        // 영역 지정은 되살릴 도구가 아니다. 들어올 때 기억한 도구를 그대로 둔다.
+        if mode == Mode::Solid && self.tool != Tool::PdfArea {
             self.plan_tool = self.tool;
         }
         self.mode = mode;
@@ -610,6 +697,7 @@ impl Session {
         self.scale_start = None;
         self.hover = None;
         self.selection_box = None;
+        self.pdf.drag = None;
         self.loupe = None;
         if self.gesture != Gesture::Idle {
             self.gesture = Gesture::Blocked;
@@ -622,6 +710,7 @@ impl Session {
         self.editor = Editor::new(doc);
         self.document_serial += 1;
         self.reset_command();
+        self.pdf = PdfCapture::default();
         self.camera_3d = None;
         self.solid = None;
         self.last_height_ns = None;
@@ -629,7 +718,7 @@ impl Session {
         if !keep_camera && self.viewport.min_element() > 0.0 {
             self.fit_plan();
         }
-        if self.mode == Mode::Solid {
+        if self.mode == Mode::Solid || self.tool == Tool::PdfArea {
             self.mode = Mode::Plan;
             self.tool = Tool::Select;
         }
@@ -663,6 +752,38 @@ impl Session {
     }
     pub fn export_pdf(&mut self) -> ApiResult<Vec<u8>> {
         let (bytes, warnings) = pdf_io::export(self.doc())?;
+        self.warnings = warnings;
+        Ok(bytes)
+    }
+    /// 범위·방향·도면틀·색을 JSON으로 받아 PDF로 내보낸다. 잘못된 값을 세션 값이나 기본값으로 대신하지 않는다.
+    pub fn export_pdf_with_options(&mut self, options_json: &str) -> ApiResult<Vec<u8>> {
+        let invalid = |e: serde_json::Error| {
+            ApiError::new(ErrorCode::InvalidEvent, format!("PDF 출력 설정이 올바르지 않습니다: {e}"))
+        };
+        let request: PdfRequest = serde_json::from_str(options_json).and_then(object).map_err(invalid)?;
+        let scope = match (request.scope, request.region) {
+            (ScopeName::All, _) => PdfScope::All,
+            (ScopeName::Selection, _) => PdfScope::Selection(self.editor.selection().to_vec()),
+            (ScopeName::Region, Some(value)) => {
+                let r: RegionRequest = object(value).map_err(invalid)?;
+                PdfScope::Region(Aabb { min: Vec2::new(r.min_x, r.min_y), max: Vec2::new(r.max_x, r.max_y) })
+            }
+            (ScopeName::Region, None) => PdfScope::Region(
+                self.pdf.region.ok_or_else(|| ApiError::field("region", "PDF로 내보낼 영역을 먼저 지정하세요"))?,
+            ),
+        };
+        let options = PdfOptions {
+            title: request.title,
+            scope,
+            orientation: match request.orientation {
+                OrientationName::Auto => PdfOrientation::Auto,
+                OrientationName::Landscape => PdfOrientation::Landscape,
+                OrientationName::Portrait => PdfOrientation::Portrait,
+            },
+            show_frame: request.show_frame,
+            monochrome: matches!(request.color_mode, ColorName::Monochrome),
+        };
+        let (bytes, warnings) = pdf_io::export_with_options(self.doc(), &options)?;
         self.warnings = warnings;
         Ok(bytes)
     }
@@ -754,6 +875,7 @@ impl Session {
             Action::Hover => {
                 if self.gesture == Gesture::Idle
                     && self.mode == Mode::Plan
+                    && self.tool != Tool::PdfArea
                     && let Some(p) = e.pointers.first().filter(|p| p.tool.is_precise())
                 {
                     self.aim_at(p, e.time_ns);
@@ -824,6 +946,7 @@ impl Session {
         self.scale_start = None;
         self.hover = None;
         self.selection_box = None;
+        self.pdf.drag = None;
         self.loupe = None;
     }
 
@@ -831,7 +954,7 @@ impl Session {
         let px = Vec2::new(p.x_px, p.y_px);
         self.gesture = Gesture::Press { id: p.id, start: px, last: px, moved: false, pen: p.tool.is_pen() };
         self.last_edit = None;
-        if self.mode == Mode::Plan && self.tool != Tool::Select {
+        if self.mode == Mode::Plan && !matches!(self.tool, Tool::Select | Tool::PdfArea) {
             self.aim_at(p, time_ns);
             if let (Tool::Scale, Some(&base), Some(a)) = (self.tool, self.points.last(), self.aim) {
                 // 기준점을 눌렀는데 가까운 형상에 스냅된 경우도 시작점으로 보지 않는다.
@@ -855,8 +978,40 @@ impl Session {
                     mode: BoxMode::from_drag(start.x, px.x),
                 });
             }
+            // 영역을 확정한 뒤의 한 손가락 드래그는 화면만 옮긴다.
+            (Mode::Plan, Tool::PdfArea) if self.pdf.region.is_some() => {
+                if moved {
+                    self.editor.camera_mut().pan_px(px - last);
+                }
+            }
+            (Mode::Plan, Tool::PdfArea) => {
+                let from = self.pdf.corner.unwrap_or_else(|| self.world(start));
+                self.pdf.drag = moved.then(|| (from, self.world(px)));
+            }
             _ => self.aim_at(p, time_ns),
         }
+    }
+
+    /// 뗀 자리로 영역을 확정하거나 첫 모서리를 찍는다.
+    fn release_pdf_area(&mut self, px: Vec2) -> ApiResult {
+        if self.pdf.region.is_some() {
+            return Ok(());
+        }
+        let p = self.world(px);
+        let Some((a, b)) = self.pdf.drag.or(self.pdf.corner.map(|c| (c, p))) else {
+            self.pdf.corner = Some(p);
+            self.buzz("confirm");
+            return Ok(());
+        };
+        self.pdf = PdfCapture::default();
+        let region = Aabb::from_points([a, b]);
+        let size = region.size();
+        if !(size.is_finite() && size.min_element() > MIN_PDF_REGION_MM) {
+            return Err(ApiError::field("region", "영역이 너무 작습니다. 더 넓게 지정하세요"));
+        }
+        self.pdf.region = Some(region);
+        self.buzz("confirm");
+        Ok(())
     }
 
     fn release(&mut self, p: &Pointer, time_ns: i64) -> ApiResult {
@@ -876,6 +1031,10 @@ impl Session {
                     },
                 }
                 Ok(())
+            }
+            (Mode::Plan, Tool::PdfArea) => {
+                self.drag(p, time_ns);
+                self.release_pdf_area(px)
             }
             _ => {
                 self.aim_at(p, time_ns);
@@ -1406,6 +1565,22 @@ impl Session {
 
     // ── 표시 상태 ─────────────────────────────────────────────
 
+    /// PDF 영역의 프레임. 월드 좌표를 지금 카메라로 다시 투영하므로 탐색해도 도면에 붙어 있다.
+    fn pdf_frame(&self) -> Option<SelectionBox> {
+        let px = |p: Vec2| self.doc().camera.world_to_screen(p, self.viewport);
+        let (start_px, end_px) = match self.pdf {
+            PdfCapture { region: Some(r), .. } => (px(r.min), px(r.max)),
+            PdfCapture { drag: Some((a, b)), .. } => (px(a), px(b)),
+            PdfCapture { corner: Some(c), .. } => {
+                let half = Vec2::splat(PDF_CORNER_DP * self.density);
+                (px(c) - half, px(c) + half)
+            }
+            _ => return None,
+        };
+        // 끄는 방향과 관계없이 같은 민트 점선으로 그린다.
+        Some(SelectionBox { start_px, end_px, mode: BoxMode::Crossing })
+    }
+
     fn overlay(&self) -> Overlay {
         let aim = self.aim;
         let reference = self.points.last().copied();
@@ -1463,7 +1638,7 @@ impl Session {
                 snap: a.snap.map(|s| s.kind),
             }),
             tracking: aim.filter(|_| constrained).and_then(|a| Some((reference?, a.point))),
-            selection_box: self.selection_box,
+            selection_box: self.selection_box.or_else(|| self.pdf_frame()),
             loupe: self.loupe,
             hover: self.hover.or(self.picks.first().map(|k| k.0)),
         }
@@ -1547,7 +1722,16 @@ impl Session {
             }),
             "docRevision": format!("{}:{}", self.document_serial, history.position()),
             "name": self.doc().name,
-            "pending": !self.points.is_empty() || !self.picks.is_empty() || self.text_prompt.is_some(),
+            "pending": !self.points.is_empty() || !self.picks.is_empty() || self.text_prompt.is_some()
+                || self.pdf.corner.is_some() || self.pdf.drag.is_some() || self.pdf.region.is_some(),
+            "pdfRegion": self.pdf.region.map(|r| json!({
+                "minX": r.min.x, "minY": r.min.y, "maxX": r.max.x, "maxY": r.max.y,
+                "widthMm": r.size().x, "heightMm": r.size().y,
+            })),
+            "pdfDraftSize": self.pdf.drag.map(|(a, b)| {
+                let size = (b - a).abs();
+                json!({"widthMm": size.x, "heightMm": size.y})
+            }),
             "badge": badge,
             "measure": self.measure,
             "loupe": self.loupe.map(|l| json!({

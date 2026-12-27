@@ -154,7 +154,10 @@ fn convert(doc: &CadDocument, damaged: usize, name: &str) -> Result<(Document, V
     }
     let units = doc.header.insertion_units;
     let scale = unit_scale(units).unwrap_or_else(|| {
-        importer.count(if units == 0 { Note::Unitless } else { Note::UnknownUnit(units) });
+        // INSUNITS 0(Unitless)은 CAD 실무에서 mm로 간주해 불필요한 경고를 띄우지 않는다.
+        if units != 0 {
+            importer.count(Note::UnknownUnit(units));
+        }
         1.0
     });
     let units = DAffine2::from_scale(Vec2::splat(scale));
@@ -190,7 +193,6 @@ enum Note {
     Unsupported(&'static str),
     Damaged,
     PaperSpace,
-    Unitless,
     UnknownUnit(i16),
     Cycle,
     Depth,
@@ -250,7 +252,7 @@ struct Importer<'a> {
 }
 
 /// 선종 이름을 커널의 세 종류로 묶는다. 실선이 아닌데 실선으로 바뀌면 두 번째 값이 참이다.
-fn line_type(name: &str) -> (LineType, bool) {
+pub(crate) fn line_type(name: &str) -> (LineType, bool) {
     match name.to_uppercase().as_str() {
         t if t.starts_with("CENTER")
             || t.starts_with("PHANTOM")
@@ -461,7 +463,6 @@ impl<'a> Importer<'a> {
     }
 
     fn warnings(&self) -> Vec<String> {
-        let n = |note: Note| self.notes.get(&note).copied().unwrap_or(0);
         let mut out = vec![];
         let unsupported: Vec<_> = self
             .notes
@@ -476,34 +477,29 @@ impl<'a> Importer<'a> {
             let kinds: Vec<_> = unsupported.iter().map(|(name, count)| format!("{name} {count}개")).collect();
             out.push(format!("지원하지 않는 객체 {total}개를 건너뛰었습니다. ({})", kinds.join(", ")));
         }
+        // 일상적인 정상 변환(단위 없음 mm 기본, 곡선 근사, 해치/솔리드 경계, 치수 분해, 색상 레이어 분리,
+        // 숨김 객체, 0길이 정리)은 경고 배너를 어지럽히지 않도록 생략하고 실제 손실·폴백만 알린다.
         for (&note, &count) in &self.notes {
             out.push(match note {
-                Note::Unsupported(_) => continue,
+                Note::Unsupported(_)
+                | Note::Curve
+                | Note::Converted
+                | Note::Fill
+                | Note::HatchBoundary
+                | Note::Dimension
+                | Note::StyleLayer
+                | Note::Hidden
+                | Note::Invalid => continue,
                 Note::Damaged => format!("손상된 기록 {count}개를 건너뛰었습니다."),
                 Note::PaperSpace => "모형 공간이 비어 배치 공간(Paper Space)을 열었습니다.".into(),
-                Note::Unitless => "도면 단위가 없어 mm로 열었습니다.".into(),
                 Note::UnknownUnit(code) => format!("지원하지 않는 도면 단위(INSUNITS {code})를 mm로 열었습니다."),
                 Note::Cycle => format!("순환 참조 블록 {count}개를 건너뛰었습니다."),
                 Note::Depth => format!("{MAX_BLOCK_DEPTH}단계를 넘는 블록 {count}개를 건너뛰었습니다."),
                 Note::MissingBlock => format!("정의가 없는 블록 {count}개를 건너뛰었습니다."),
                 Note::ExternalReference => format!("외부 참조 {count}개를 건너뛰었습니다."),
-                Note::Curve | Note::Flattened => continue,
-                Note::Converted => {
-                    let parts = [("곡선 근사", n(Note::Curve)), ("Z 좌표 투영", n(Note::Flattened))];
-                    let parts: Vec<_> =
-                        parts.iter().filter(|p| p.1 > 0).map(|(what, n)| format!("{what} {n}개")).collect();
-                    format!("객체 {count}개를 선분 또는 평면으로 변환했습니다. ({})", parts.join(", "))
-                }
-                Note::Fill => format!("해치·솔리드 {count}개의 채움과 무늬를 빼고 경계만 옮겼습니다."),
-                Note::HatchBoundary => {
-                    format!("해치 {count}개의 경계 일부를 닫을 수 없어 열린 윤곽으로 남기거나 뺐습니다.")
-                }
-                Note::Dimension => format!("치수 {count}개를 선과 문자로 분해했습니다."),
-                Note::StyleLayer => format!("레이어와 색·선종이 다른 객체 {count}개를 별도 레이어로 나눴습니다."),
+                Note::Flattened => format!("Z 좌표가 있는 객체 {count}개를 2D 평면에 투영했습니다."),
                 Note::StyleLost => format!("객체 {count}개의 개별 색·선종을 레이어 값으로 바꿨습니다."),
                 Note::LineTypeLost => format!("지원하지 않는 선종 {count}개를 실선으로 바꿨습니다."),
-                Note::Hidden => format!("숨겨진 객체 {count}개를 제외했습니다."),
-                Note::Invalid => format!("크기가 0이거나 유효하지 않은 형상 {count}개를 건너뛰었습니다."),
             });
         }
         out

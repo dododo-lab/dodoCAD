@@ -46,6 +46,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -63,18 +64,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -95,6 +101,7 @@ import com.dodocad.app.ui.components.HeightSlider
 import com.dodocad.app.ui.components.LayerActions
 import com.dodocad.app.ui.components.LaunchSplashOverlay
 import com.dodocad.app.ui.components.LayerSheet
+import com.dodocad.app.ui.components.PdfCaptureBar
 import com.dodocad.app.ui.components.PrecisionHud
 import com.dodocad.app.ui.components.SettingsDialog
 import com.dodocad.app.ui.components.TabletToolRail
@@ -395,6 +402,14 @@ private fun CadWorkspace(
     val expanded = layout == WindowLayout.ExpandedTablet
     val open = state.panel != CadPanel.None
     val barInsets = WindowInsets.safeDrawing
+    // 영역을 지정하는 동안에는 배치를 그대로 두고 도면 밖의 조작만 막는다.
+    val capturing = state.hud.capturingPdf
+    val menuFocus = remember { FocusRequester() }
+    var captured by remember { mutableStateOf(false) }
+    LaunchedEffect(capturing) {
+        if (captured && !capturing) menuFocus.requestFocus()
+        captured = capturing
+    }
     val colors = MaterialTheme.colorScheme
     val belowTopBar = if (expanded) {
         Modifier.windowInsetsPadding(barInsets.only(WindowInsetsSides.Top)).padding(top = layout.topBar)
@@ -410,11 +425,13 @@ private fun CadWorkspace(
                 onTool = viewModel::selectTool,
                 modifier = Modifier
                     .background(colors.surface)
-                    .windowInsetsPadding(barInsets.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom)),
+                    .windowInsetsPadding(barInsets.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))
+                    .locked(capturing),
             )
         }
         Box(Modifier.weight(1f).fillMaxHeight()) {
-            CadViewportSurface(viewModel, state.settings.penOnly, Modifier.fillMaxSize())
+            // 영역은 펜 전용 설정과 관계없이 손가락으로도 지정한다.
+            CadViewportSurface(viewModel, state.settings.penOnly && !capturing, Modifier.fillMaxSize())
             CrosshairLoupeOverlay(
                 state.hud,
                 state.settings.coordinateDecimals,
@@ -423,7 +440,14 @@ private fun CadWorkspace(
             )
             if (expanded) {
                 val sides = if (open) WindowInsetsSides.Bottom else WindowInsetsSides.Bottom + WindowInsetsSides.End
-                CanvasControls(state, viewModel, tablet = true, snackbar, Modifier.windowInsetsPadding(barInsets.only(sides)))
+                CanvasControls(
+                    state,
+                    viewModel,
+                    tablet = true,
+                    actions.savePdfArea,
+                    snackbar,
+                    Modifier.windowInsetsPadding(barInsets.only(sides)),
+                )
             }
         }
         layout.panelWidth?.takeIf { expanded && open }?.let { width ->
@@ -436,7 +460,8 @@ private fun CadWorkspace(
                     .background(colors.surfaceContainer)
                     .windowInsetsPadding(barInsets.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
                     .width(width)
-                    .fillMaxHeight(),
+                    .fillMaxHeight()
+                    .locked(capturing),
             )
         }
     }
@@ -450,14 +475,14 @@ private fun CadWorkspace(
             color = colors.surface,
         ) {
             Column(Modifier.windowInsetsPadding(barInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-                TopCadBar(state, layout, narrow, actions, inspectorFocus)
+                TopCadBar(state, layout, narrow, actions, inspectorFocus, menuFocus, Modifier.locked(capturing))
                 if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
         if (expanded) return@Column
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val inside = Modifier.windowInsetsPadding(barInsets.only(WindowInsetsSides.Horizontal))
-            CanvasControls(state, viewModel, layout.isTablet, snackbar, inside)
+            CanvasControls(state, viewModel, layout.isTablet, actions.savePdfArea, snackbar, inside)
             layout.panelWidth?.takeIf { open }?.let { width ->
                 if (layout.isTablet) {
                     // 패널 밖을 누르면 닫기만 하고 도면에는 전달하지 않는다.
@@ -503,26 +528,39 @@ private fun CadWorkspace(
                 onTool = viewModel::selectTool,
                 onHeight = viewModel::setHeight,
                 onHeightInput = viewModel::openKeypad,
-                modifier = Modifier.windowInsetsPadding(
-                    barInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
-                ),
+                modifier = Modifier
+                    .windowInsetsPadding(barInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    .locked(capturing),
             )
         }
     }
 }
 
-/** 도면 가장자리의 좌표 표시줄, 맞춤·입력 버튼, 알림과 태블릿의 3D 높이 막대. */
+/** 흐리게 보이며 터치·키보드 실행·화면 읽기를 받지 않게 한다. 자식이 처리하기 전에 가로챈다. */
+private fun Modifier.locked(locked: Boolean): Modifier = if (!locked) this else this
+    .alpha(0.45f)
+    .clearAndSetSemantics {}
+    .onPreviewKeyEvent { it.key == Key.Enter || it.key == Key.NumPadEnter || it.key == Key.Spacebar || it.key == Key.DirectionCenter }
+    .pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+        }
+    }
+
+/** PDF 캡처 막대, 도면 가장자리의 좌표 표시줄, 맞춤·입력 버튼, 알림과 태블릿의 3D 높이 막대. */
 @Composable
 private fun CanvasControls(
     state: CadUiState,
     viewModel: CadViewModel,
     tablet: Boolean,
+    onSavePdf: () -> Unit,
     snackbar: SnackbarHostState,
     modifier: Modifier,
 ) {
     val solid = state.hud.solid
+    val capturing = state.hud.capturingPdf
     Box(modifier.fillMaxSize().padding(12.dp)) {
-        if (!solid) {
+        if (!solid && !capturing) {
             PrecisionHud(
                 state.hud,
                 state.settings.coordinateDecimals,
@@ -534,7 +572,7 @@ private fun CanvasControls(
         // 태블릿 3D에서는 하단 중앙의 높이 막대에 자리를 내준다.
         Column(Modifier.align(if (tablet && solid) Alignment.TopEnd else Alignment.BottomEnd)) {
             BarButton(CadIcons.Fit, R.string.tool_fit) { viewModel.selectTool(CadTool.Fit) }
-            if (!solid) {
+            if (!solid && !capturing) {
                 BarButton(CadIcons.Keypad, R.string.keypad, active = state.panel == CadPanel.Keypad) {
                     viewModel.togglePanel(CadPanel.Keypad)
                 }
@@ -550,7 +588,27 @@ private fun CanvasControls(
                 HeightSlider(state.hud.heightMm, viewModel::setHeight, viewModel::openKeypad)
             }
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter))
+        val colors = MaterialTheme.colorScheme
+        Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (capturing) {
+                PdfCaptureBar(
+                    state.hud,
+                    state.busy,
+                    onSave = onSavePdf,
+                    onRetry = viewModel::retryPdfArea,
+                    onCancel = viewModel::cancelPdfArea,
+                )
+            }
+            SnackbarHost(snackbar) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = colors.surfaceContainerHigh,
+                    contentColor = colors.onSurface,
+                    actionColor = colors.primary,
+                    dismissActionContentColor = colors.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -647,17 +705,29 @@ private fun rememberFileActions(viewModel: CadViewModel): TopBarActions {
     val exporters: Map<ExportKind, ManagedActivityResultLauncher<String, Uri?>> =
         ExportKind.entries.associateWith { kind ->
             rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(kind.mime)) { uri: Uri? ->
-                uri?.let { viewModel.exportTo(it, kind) }
+                // PDF는 저장창을 취소해도 기다리던 요청을 거둬야 한다.
+                if (kind == ExportKind.Pdf) viewModel.finishPdfExport(uri) else uri?.let { viewModel.exportTo(it, kind) }
             }
         }
     // 도면 파일의 MIME은 파일 앱마다 달라 확장자로 거를 수 없으므로 모든 형식을 허용한다.
     val pick = { picker.launch(arrayOf("*/*")) }
+    val export = { kind: ExportKind -> exporters.getValue(kind).launch(viewModel.suggestedName(kind)) }
+    val savePdf = {
+        try {
+            export(ExportKind.Pdf)
+        } catch (_: ActivityNotFoundException) {
+            viewModel.failPdfExport()
+        }
+    }
     return TopBarActions(
         newDocument = viewModel::newDocument,
         openSample = viewModel::openSample,
         open = pick,
         importDrawing = pick,
-        export = { exporters.getValue(it).launch(viewModel.suggestedName(it)) },
+        export = export,
+        exportPdf = { if (viewModel.startPdfExport()) savePdf() },
+        exportPdfArea = viewModel::startPdfArea,
+        savePdfArea = { if (viewModel.savePdfArea()) savePdf() },
         setSolid = viewModel::setSolid,
         undo = viewModel::undo,
         redo = viewModel::redo,

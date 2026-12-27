@@ -6,6 +6,9 @@ import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.DimensionField
 import com.dodocad.app.bridge.HudState
 import com.dodocad.app.bridge.SnapKind
+import com.dodocad.app.viewmodel.PdfColorMode
+import com.dodocad.app.viewmodel.PdfExportScope
+import com.dodocad.app.viewmodel.PdfOrientation
 import java.util.Locale
 
 @get:StringRes
@@ -34,6 +37,7 @@ val CadTool.label: Int
         CadTool.Extrude -> R.string.tool_extrude
         CadTool.Orbit -> R.string.tool_orbit
         CadTool.Fit -> R.string.tool_fit
+        CadTool.PdfArea -> R.string.tool_pdf_area
     }
 
 @get:StringRes
@@ -59,6 +63,29 @@ val DimensionField.label: Int
         DimensionField.Relative -> R.string.field_relative
         DimensionField.Height -> R.string.field_height
         DimensionField.Scale -> R.string.field_scale
+    }
+
+@get:StringRes
+val PdfExportScope.label: Int
+    get() = when (this) {
+        PdfExportScope.All -> R.string.pdf_scope_all
+        PdfExportScope.Region -> R.string.pdf_scope_region
+        PdfExportScope.Selection -> R.string.pdf_scope_selection
+    }
+
+@get:StringRes
+val PdfOrientation.label: Int
+    get() = when (this) {
+        PdfOrientation.Auto -> R.string.pdf_orientation_auto
+        PdfOrientation.Landscape -> R.string.pdf_orientation_landscape
+        PdfOrientation.Portrait -> R.string.pdf_orientation_portrait
+    }
+
+@get:StringRes
+val PdfColorMode.label: Int
+    get() = when (this) {
+        PdfColorMode.Color -> R.string.pdf_color_color
+        PdfColorMode.Monochrome -> R.string.pdf_color_monochrome
     }
 
 /** 여러 단계를 거치는 도구의 다음 동작 안내. */
@@ -89,4 +116,11 @@ fun Double.mm(decimals: Int = 2): String {
     val text = String.format(Locale.ROOT, "%.${decimals}f", this)
     // 0으로 반올림된 음수에 부호만 남지 않게 한다.
     return if (text.none { it in '1'..'9' }) text.removePrefix("-") else text
+}
+
+/** PDF 영역의 변 길이. 최대 소수 둘째 자리이며 0으로 보일 만큼 작은 값은 따로 적는다. */
+fun Double.areaMm(): String = when {
+    this <= 0.0 -> "0"
+    this < 0.01 -> "<0.01"
+    else -> mm().trimEnd('0').trimEnd('.')
 }

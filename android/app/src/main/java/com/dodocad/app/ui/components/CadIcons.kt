@@ -30,6 +30,7 @@ object CadIcons {
     val Inspector = icon("M3 4h18v16H3ZM14 4v16M17 8h1M17 12h1M17 16h1")
     val Settings = icon("M3 6H8M12 6H21M3 18H12M16 18H21M8 4H12V8H8ZM12 16H16V20H12ZM3 12H5M9 12H21M5 10H9V14H5Z")
     val Open = icon("M2 19V5H9L11 7H20V10M2 19L5 10H22L19 19Z")
+    val Pdf = icon("M5 2h10l5 5v15H5ZM15 2v5h5M8 17v-6h2a1.5 1.5 0 0 1 0 3H8M14 11v6M14 11h3M14 14h2")
     val Collapse = icon("M9 5l7 7-7 7")
 
     private val tools: Map<CadTool, ImageVector> = mapOf(
@@ -55,7 +56,7 @@ object CadIcons {
         CadTool.Area to "M3 4h18v16H3ZM3 12l8-8M3 20L19 4M11 20l10-10",
         CadTool.Extrude to "M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10",
         CadTool.Orbit to "M22 12a10 5 0 1 1-20 0 10 5 0 1 1 20 0M12 2a5 10 0 1 1 0 20 5 10 0 1 1 0-20",
-    ).mapValues { icon(it.value) } + (CadTool.Fit to Fit)
+    ).mapValues { icon(it.value) } + (CadTool.Fit to Fit) + (CadTool.PdfArea to Pdf)
 
     private val tabs: Map<ToolTab, ImageVector> = mapOf(
         ToolTab.Draw to icon("M3 21l1-6L17 2l5 5L9 20ZM14 5l5 5"),

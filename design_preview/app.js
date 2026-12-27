@@ -34,7 +34,17 @@ function button(host,name,action,active=false,label='',icon=name){
 }
 icons.settings='M3 6H8M12 6H21M3 18H12M16 18H21M8 4H12V8H8ZM12 16H16V20H12ZM3 12H5M9 12H21M5 10H9V14H5Z';
 icons.open='M2 19V5H9L11 7H20V10M2 19L5 10H22L19 19Z';
-const defaults={gridStepMm:10,textHeightMm:5,extrusionHeightMm:18,coordinateDecimals:2,
+const pdfLabels={
+ pdfScope:{all:'전체 도면',region:'선택 영역 지정',selection:'선택한 객체'},
+ pdfOrientation:{auto:'자동',landscape:'가로 (A4)',portrait:'세로 (A4)'},
+ pdfColorMode:{color:'컬러 (백지 보정)',monochrome:'흑백 (단색)'}
+};
+function pdfSummary(v,range=pdfLabels.pdfScope[v.pdfScope]){
+ return [range,'A4 '+pdfLabels.pdfOrientation[v.pdfOrientation].split(' ')[0],
+  v.pdfShowFrame?'도면틀 포함':'도면틀 제외',pdfLabels.pdfColorMode[v.pdfColorMode]].join(' · ')
+}
+let areaMode=null;
+const defaults={pdfScope:'all',pdfOrientation:'auto',pdfShowFrame:true,pdfColorMode:'color',gridStepMm:10,textHeightMm:5,extrusionHeightMm:18,coordinateDecimals:2,
  snaps:['끝점','중간점','중심','교차점','수직','사분점'],haptics:true,penOnly:false,launchMotion:true,autosaveEnabled:true};
 const storageKey='dodoCAD.settings.v5';
 let prefs=structuredClone(defaults);
@@ -44,7 +54,7 @@ try{
  const stored=JSON.parse(localStorage.getItem(storageKey))||{};
  for(const key of Object.keys(defaults)){
   const value=stored[key];
-  if(allowedNumbers[key]?.includes(value)||typeof defaults[key]==='boolean'&&typeof value==='boolean')prefs[key]=value;
+  if((pdfLabels[key]&&typeof value==="string"&&Object.hasOwn(pdfLabels[key],value))||allowedNumbers[key]?.includes(value)||typeof defaults[key]==='boolean'&&typeof value==='boolean')prefs[key]=value;
  }
  if(Array.isArray(stored.snaps)&&stored.snaps.every(x=>snapNames.includes(x))){
   prefs.snaps=snapNames.filter(x=>stored.snaps.includes(x)&&!(x==='극좌표'&&stored.snaps.includes('직교')));
@@ -131,6 +141,7 @@ function ui(){
  $('coords').hidden=is3();$('height').hidden=!is3();
  $('help').textContent=is3()?'드래그로 오빗 회전 · 휠로 확대 · 슬라이더로 높이 조절':'드래그로 이동 · 휠로 확대 · 좌표를 눌러 치수 입력';
  if(instructions())$('help').textContent=tool==='배율'?'기준점 지정 후 좌표를 눌러 배율 입력 · 다른 위치에서 드래그해 조절':'캔버스에서 '+instructions()+' · Esc로 취소';
+ if(areaMode)$('help').textContent='두 손가락 또는 마우스 오른쪽 버튼으로 이동 · 핀치나 휠로 확대 · Esc로 취소';
  sheet();paint()
 }
 let fresh=false;
@@ -245,10 +256,12 @@ function renderSheet(p,popup){
  button(d,type,()=>{enabled.has(type)?enabled.delete(type):enabled.add(type);snap=null;ui()},enabled.has(type),enabled.has(type)?'ON':'OFF')}
  if(popup==='파일'){
  row('Bracket_01.dxf · mm · 읽기 전용 샘플');
- const pdf=row('');pdf.hidden=true;pdf.setAttribute('role','status');
+
  for(const name of ['열기','DWG / DXF 가져오기'])button(p,name,()=>$('drawing').click(),false,name,'open');
  button(p,'앱 설정',openPrefs,false,'앱 설정','settings');
- button(p,'PDF 내보내기',()=>{pdf.hidden=false;pdf.firstChild.textContent='시안 · Bracket_01.pdf · A4 자동 · 여백 12 mm'},false,'PDF 내보내기','PDF');
+ for(const [name,scope] of [['PDF로 내보내기',prefs.pdfScope],['선택 영역 PDF 내보내기','region']]){
+  button(p,name,()=>startPdf(scope),false,name,'PDF').removeAttribute('aria-pressed')
+ }
  button(p,'초기화',fit,false,'화면 맞춤','맞춤');
  for(const [a,b,name] of [[past,future,'undo'],[future,past,'redo']])button(p,name,()=>historyStep(a,b),false,name).disabled=!a.length}
  if(popup==='입력'){
@@ -290,7 +303,8 @@ function input(k){
 }
 document.onkeydown=e=>{
  if(!launch.hidden){if(e.key==="Escape")finishLaunch();return}
- if(dialog.open||$('settings').open)return;
+ if(dialog.open||$('settings').open||$('pdfFile').open)return;
+ if(areaMode){if(e.key==='Escape')finishArea(false);return}
  if(e.ctrlKey&&e.key===','&&!e.altKey&&!e.shiftKey){e.preventDefault();if(!e.repeat)openPrefs();return}
  if(e.key==='Escape'){if(popup||inspector)panel('');else choose('Draw','선택')}
  else if(!popup&&inspector==='입력'&&/^(Backspace|Tab|Enter|[0-9.,-])$/.test(e.key)){e.preventDefault();input(e.key==='Backspace'?'⌫':e.key)}
@@ -301,7 +315,7 @@ for(const [i,id] of ['portrait','landscape','tablet'].entries()){
  const name=['세로','가로','태블릿'][i];
  button($('devices'),name,e=>{
  $('frame').className=id;for(const b of $('devices').children){b.classList.toggle('active',b===e.currentTarget);b.setAttribute('aria-pressed',b===e.currentTarget)}
- popup='';inspector='';fit();layout();if(expanded)panel('레이어')},i===2,name)
+ popup='';inspector='';fit();layout();if(expanded&&!areaMode)panel('레이어')},i===2,name)
 }
 // 월드 좌표는 mm, 화면 좌표는 CSS px
 const tau=2*Math.PI,screen=(x,y)=>[ox+x*s,oy-y*s];
@@ -490,6 +504,7 @@ function paint(){
  s=Math.max(.1,s);ox=W/2+dx-(narrow()&&!expanded?7:0);oy=H/2+dy-(small?0:12);
  c.clearRect(0,0,W,H);
  if(is3())model();else drawing();
+ if(areaMode){drawArea();return}
  const [x,y]=point||[ox,oy];
  $('coords').innerHTML='<b>X</b> '+((x-ox)/s).toFixed(prefs.coordinateDecimals)+' <b>Y</b> '+((oy-y)/s).toFixed(prefs.coordinateDecimals)+' mm';
  if(!instructions())$('hint').innerHTML='<b>'+tool+'</b> '+(is3()?'드래그로 회전':fields[field]+' '+values[field]+[' mm','°',' mm',' mm'][field]);
@@ -537,6 +552,12 @@ canvas.onpointerdown=e=>{
  if(popup||(!expanded&&inspector)){panel('');return}
  canvas.setPointerCapture(e.pointerId);const p=pos(e);pointers.set(e.pointerId,p);
  moved=pointers.size>1;start=p;
+ if(areaMode){
+  navigating=moved||!!(e.buttons&6)||areaMode.done;
+  if(!areaMode.done)areaMode.end=null;
+  if(!navigating)areaMode.origin=areaMode.anchor||world(p);
+  paint();return
+ }
  navigating=moved||!!(e.buttons&6)||(penOnly&&e.pointerType==='touch');if(navigating){drag=ghost=null;return}
  aim(...p,e.pointerType!=='touch');
  if(base&&tool==='배율'){
@@ -550,14 +571,27 @@ canvas.onpointermove=e=>{
  const old=pointers.size===2&&pinch();pointers.set(id,[x,y]);
  if(old){const [a,b,d]=pinch();scaleAt(old[0],old[1],d/Math.max(1,old[2]));dx+=a-old[0];dy+=b-old[1];paint();return}
  const u=x-prev[0],v=y-prev[1];moved ||= Math.hypot(x-start[0],y-start[1])>4;
+ if(areaMode&&!navigating){
+  areaMode.end=world([x,y]);paint();return
+ }
  if(is3()){yaw+=u*.012;pitch=Math.max(.2,Math.min(1.52,pitch+v*.01));paint()}
  else if(navigating){dx+=u;dy+=v;point=snap=null;paint()}
  else if(!instructions()&&tool!=='선택'&&e.pointerType!=='pen'){dx+=u;dy+=v}
+ }
+ if(areaMode){
+  if(!prev&&areaMode.anchor&&!areaMode.done&&!pointers.size){
+   areaMode.end=world([x,y]);paint()
+  }
+  return
  }
  if(prev&&navigating)return;
  aim(x,y,e.pointerType!=='touch')
 };
 canvas.onpointerup=e=>{
+ if(areaMode){
+  if(pointers.delete(e.pointerId)&&!navigating&&!pointers.size)markArea(pos(e));
+  return
+ }
  if(!pointers.delete(e.pointerId)||navigating||is3()||pointers.size||!point)return;
  const p=world(point);
  if(tool==='문자'){writeText(p);return}
@@ -574,7 +608,7 @@ canvas.onpointerup=e=>{
   if(i>=0){selected=i;choose('Edit')}
  }
 };
-canvas.onpointercancel=e=>{pointers.delete(e.pointerId);drag=ghost=point=snap=null;paint()};
+canvas.onpointercancel=e=>{pointers.delete(e.pointerId);if(areaMode&&!areaMode.done)areaMode.end=null;drag=ghost=point=snap=null;paint()};
 canvas.onpointerleave=()=>{if(!pointers.size){point=snap=null;paint()}};
 new ResizeObserver(()=>{
  const oldScale=s;
@@ -634,12 +668,13 @@ preview.onclick=()=>{
 
 // 설정은 적용 전까지 분리된 초안에 보관한다.
 const settings=$('settings'), options=$('options'), categories=$('categories');
-const sections=['도면 기본값','입력 및 화면','파일 및 저장','안드로이드 기본 앱 연결','초기화 및 정보'];
+const sections=['도면 기본값','입력 및 화면','파일 및 저장','안드로이드 기본 앱 연결','초기화 및 정보','PDF 내보내기'];
 let draft;
 function persistPrefs(){
  try{localStorage.setItem(storageKey,JSON.stringify(prefs));return true}catch{return false}
 }
-function sizePrefs(){settings.classList.toggle('phone',frame.clientWidth<600)}
+function sizePrefs(){settings.classList.toggle('phone',frame.clientWidth<600);
+ if(categories.lastChild)categories.lastChild.lastChild.textContent=frame.clientWidth<600?'PDF':'PDF 내보내기'}
 new ResizeObserver(sizePrefs).observe(frame);
 function openPrefs(){
  if(settings.open)return;
@@ -648,7 +683,7 @@ function openPrefs(){
  sizePrefs();
  categories.replaceChildren();
  sections.forEach((name,i)=>{
-  const b=button(categories,name,()=>showSection(i),false,name,['격자','Draw','open','접기','settings'][i]);
+  const b=button(categories,name,()=>showSection(i),false,i===5&&frame.clientWidth<600?'PDF':name,['격자','Draw','open','접기','settings','PDF'][i]);
   b.removeAttribute('aria-pressed');
  });
  settings.showModal();
@@ -658,12 +693,14 @@ function showSection(index){
  [...categories.children].forEach((b,i)=>b.setAttribute('aria-current',String(i===index)));
  categories.children[index].scrollIntoView({block:'nearest',inline:'nearest'});
  $('prefsStatus').textContent='';
- options.replaceChildren();
+ options.replaceChildren();options.classList.toggle('pdf',index===5);
  function line(tag,label,host=options){
   const el=document.createElement(tag);el.textContent=label;host.append(el);return el
  }
  line('h3',sections[index]);
  function choices(key,title,values=allowedNumbers[key]){
+  const labels=pdfLabels[key];
+  if(labels)values=Object.keys(labels);
   const multi=key==='snaps';
   const group=line('fieldset','');
   line('legend',title,group);
@@ -672,16 +709,16 @@ function showSection(index){
    [...list.children].forEach((b,i)=>{
     const on=multi?draft.snaps.includes(values[i]):draft[key]===values[i];
     b.classList.toggle('active',on);b.setAttribute('aria-pressed',on);
-    b.textContent=(multi&&on?'✓ ':'')+values[i]
+    b.textContent=((multi||labels)&&on?'✓ ':'')+(labels?.[values[i]]??values[i])
    });
   }
-  for(const value of values)button(list,String(value),()=>{
+  for(const value of values)button(list,labels?.[value]??String(value),()=>{
    if(!multi)draft[key]=value;
    else draft.snaps=draft.snaps.includes(value)?draft.snaps.filter(x=>x!==value):[...draft.snaps,value];
    if(multi&&['직교','극좌표'].includes(value)&&draft.snaps.includes(value)){
     draft.snaps=draft.snaps.filter(x=>x!==(value==='직교'?'극좌표':'직교'));
    }
-   refresh();
+   refresh();updateSummary();
    if(key==='coordinateDecimals')$('prefsStatus').textContent='X '+(12.345).toFixed(value)+' mm';
   },false,String(value),'');
   refresh();
@@ -689,10 +726,22 @@ function showSection(index){
  function toggle(key,name,hint){
   const b=line('button','');b.setAttribute('role','switch');
   b.setAttribute('aria-checked',draft[key]);line('span',name,b);
-  b.onclick=()=>{draft[key]=!draft[key];b.setAttribute('aria-checked',draft[key])};
+  b.onclick=()=>{draft[key]=!draft[key];b.setAttribute('aria-checked',draft[key]);updateSummary()};
   line('p',hint);
  }
+ let summary;
+ function updateSummary(){if(summary)summary.textContent=pdfSummary(draft)}
  switch(index){
+ case 5:
+  summary=line('div','');summary.className='pdfSummary';summary.setAttribute('role','status');updateSummary();
+  choices('pdfScope','기본 출력 범위');
+  line('p','파일 메뉴의 ‘PDF로 내보내기’에 적용됩니다.');
+  choices('pdfOrientation','용지 방향');
+  line('p','자동으로 설정하면 출력 범위에 따라 A4 방향을 정합니다.');
+  toggle('pdfShowFrame','도면틀 및 표제란 포함','끄면 표제란 없이 사방에 10 mm 여백을 둡니다.');
+  choices('pdfColorMode','인쇄 색상');
+  line('p','컬러는 흰 종이에 맞춰 색을 보정하고, 흑백은 모든 선과 문자를 한 색으로 인쇄합니다.');
+  break;
  case 0:
   line('p','그리드·스냅·돌출은 새 도면부터 적용됩니다.');
   choices('gridStepMm','기본 그리드 간격 (mm)');
@@ -718,7 +767,7 @@ function showSection(index){
   line('p','dodoCAD v0.5.0');
   line('p','열기 · DWG (R12~R2018+), DXF, dodoCAD JSON');
   line('p','저장 · dodoCAD JSON　내보내기 · DXF, PDF, STL');
-  line('button','기본값으로 재설정').onclick=()=>{
+  line('button','설정 초기화').onclick=()=>{
    $('resetPrefs').returnValue='';$('resetPrefs').showModal()
   };
  }
@@ -759,4 +808,110 @@ $('drawing').onchange=async e=>{
   panel('');$('help').textContent='시안 · '+file.name+' · '+format+' 판별만 수행, 도면 유지';
  }catch{ $('help').textContent='파일을 읽을 수 없습니다.' }
  finally{await reader.cancel()}
+};
+
+// PDF 영역은 화면 픽셀이 아닌 도면의 두 점(mm)으로 유지한다.
+const capture=$('capture'),measure=$('measure'),pdfFile=$('pdfFile');
+let noticeTimer;
+function notifyPdf(message){
+ clearTimeout(noticeTimer);
+ const box=$('notice');box.textContent=message;box.hidden=false;
+ noticeTimer=setTimeout(()=>box.hidden=true,3200)
+}
+function lockEditing(active){
+ for(const id of ['top','tabs','tools','dock'])$(id).inert=active;
+ capture.hidden=!active;
+ $('notice').hidden=measure.hidden=true;
+ pointers.clear()
+}
+function startPdf(scope){
+ popup='';sheet();
+ if(scope==='selection'&&(selected<0||!items[selected]||!layer(selected).show)){notifyPdf('내보낼 객체를 먼저 선택하세요');return}
+ if(scope!=='region'){openPdfFile(scope);return}
+ const previous={tab,tool,selected,inspector,base,ghost,zoom,dx,dy};
+ if(is3())choose('Draw');
+ inspector='';base=ghost=point=snap=drag=null;tool='PDF 영역 지정';
+ areaMode={previous};
+ history.pushState({pdfArea:true},'');
+ lockEditing(true);resetArea();ui()
+}
+function resetArea(){
+ areaMode={previous:areaMode.previous,done:false};
+ $('captureInfo').textContent='PDF로 내보낼 영역을 드래그하거나 두 모서리를 탭하세요';
+ $('saveArea').hidden=$('retryArea').hidden=true;
+ $('notice').hidden=true;
+ $('exitArea').focus({preventScroll:true});paint()
+}
+function finishArea(saved){
+ const previous=areaMode.previous;
+ areaMode=null;lockEditing(false);
+ if(history.state?.pdfArea)history.back();
+ inspector=expanded?previous.inspector:'';
+ if(saved)choose('Draw','선택');
+ else{
+  ({tab,tool,selected,base,ghost}=previous);
+  if(is3())({zoom,dx,dy}=previous);
+  ui()
+ }
+ $('top').firstChild.focus({preventScroll:true})
+}
+window.addEventListener('popstate',()=>{
+ if(!areaMode)return;
+ if(pdfFile.open){
+  pdfFile.close();history.pushState({pdfArea:true},'')
+ }else finishArea(false)
+});
+function extent(){
+ const {origin,end}=areaMode;
+ return origin.map((v,i)=>Math.abs(v-end[i]))
+}
+function dimensions(){
+ return extent().map(v=>v>0&&v<.01?'<0.01':Number(v.toFixed(2))).join(' × ')+' mm'
+}
+function markArea(p){
+ if(!areaMode.anchor&&!moved&&Math.hypot(p[0]-start[0],p[1]-start[1])<=4){
+  areaMode.anchor=areaMode.origin;areaMode.end=null;
+  $('captureInfo').textContent='반대쪽 모서리를 탭하세요';paint();return
+ }
+ areaMode.end=world(p);
+ if(extent().some(n=>!Number.isFinite(n)||n<=1e-6)){
+  resetArea();notifyPdf('영역이 너무 작습니다. 더 넓게 지정하세요');return
+ }
+ areaMode.done=true;
+ $('captureInfo').textContent='선택 영역 '+dimensions();
+ $('saveArea').hidden=$('retryArea').hidden=false;
+ $('saveArea').focus({preventScroll:true});paint()
+}
+function drawArea(){
+ const {origin,anchor,end,done}=areaMode;
+ measure.hidden=!end||done;
+ if(!end&&!anchor)return;
+ const [x,y]=screen(...origin);
+ c.save();c.fillStyle=c.strokeStyle='#50e4cf';
+ if(end){
+  const [u,v]=screen(...end);
+  c.globalAlpha=.12;c.fillRect(x,y,u-x,v-y);c.globalAlpha=1;
+  c.lineWidth=2;c.setLineDash([7,4]);c.strokeRect(x,y,u-x,v-y);
+  for(const a of [x,u])for(const b of [y,v])c.fillRect(a-3,b-3,6,6);
+  if(!done){
+   measure.textContent=dimensions();
+   measure.style.left=Math.max(4,Math.min(W-measure.offsetWidth-4,u+12))+'px';
+   measure.style.top=Math.max(capture.offsetTop+capture.offsetHeight+4,Math.min(H-36,v-40))+'px'
+  }
+ }else c.fillRect(x-4,y-4,8,8);
+ c.restore()
+}
+function openPdfFile(scope){
+ if(scope==='region'&&!areaMode?.done){notifyPdf('PDF로 내보낼 영역을 먼저 지정하세요');return}
+ $('fileSummary').textContent=pdfSummary(prefs,scope==='region'?'선택 영역 '+dimensions():pdfLabels.pdfScope[scope]);
+ pdfFile.returnValue='';pdfFile.querySelector('form').reset();pdfFile.showModal()
+}
+$('exitArea').onclick=()=>finishArea(false);
+$('retryArea').onclick=resetArea;
+$('saveArea').onclick=()=>openPdfFile('region');
+$('dismissFile').onclick=()=>pdfFile.close();
+pdfFile.onclose=()=>{
+ if(pdfFile.returnValue!=='save')return;
+ if(areaMode)finishArea(true);else choose('Draw','선택');
+ notifyPdf('저장 미리보기를 마쳤습니다')
 };

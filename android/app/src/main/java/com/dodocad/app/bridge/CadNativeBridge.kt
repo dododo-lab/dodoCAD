@@ -71,6 +71,10 @@ class CadNativeBridge private constructor(private val handle: Long) {
 
     fun exportPdf(): ByteArray? = NativeBridge.nativeExportPdf(handle)
 
+    /** 범위·방향·도면틀·색을 정한 PDF. 실패하면 `null`이고 이유는 HUD의 `lastError`에 남는다. */
+    fun exportPdfWithOptions(optionsJson: String): ByteArray? =
+        NativeBridge.nativeExportPdfWithOptions(handle, optionsJson)
+
     fun exportStl(): ByteArray? = NativeBridge.nativeExportStl(handle)
 
     fun exportDocument(): ByteArray? = NativeBridge.nativeExportDocument(handle)

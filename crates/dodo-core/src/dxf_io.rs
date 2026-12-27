@@ -229,10 +229,9 @@ pub fn import(data: &[u8], name: &str) -> Result<(Document, Vec<String>)> {
         warnings.push("바이너리 DXF의 HATCH는 읽을 수 없어 건너뛰었습니다".into());
     }
     let scale = unit_scale(drawing.header.default_drawing_units).unwrap_or_else(|| {
-        warnings.push(match drawing.header.default_drawing_units {
-            Units::Unitless => "단위 정보가 없어 mm로 읽었습니다".into(),
-            u => format!("지원하지 않는 단위 {u:?}를 mm로 읽었습니다"),
-        });
+        if drawing.header.default_drawing_units != Units::Unitless {
+            warnings.push(format!("지원하지 않는 단위 {:?}를 mm로 읽었습니다", drawing.header.default_drawing_units));
+        }
         1.0
     });
 
@@ -247,11 +246,7 @@ pub fn import(data: &[u8], name: &str) -> Result<(Document, Vec<String>)> {
         }
         let tags = tags(&l.x_data);
         let known = defaults.iter().find(|d| d.name == l.name);
-        let line_type = match l.line_type_name.to_uppercase().as_str() {
-            t if t.starts_with("CENTER") => LineType::Center,
-            t if t.starts_with("HIDDEN") || t.starts_with("DASHED") => LineType::Hidden,
-            _ => LineType::Continuous,
-        };
+        let line_type = crate::dwg_io::line_type(&l.line_type_name).0;
         let id = layers.len() as u64 + 1;
         by_name.insert(key, id);
         layers.push(Layer {
@@ -545,16 +540,7 @@ fn convert(e: &EntityType) -> Option<Converted> {
             p.normal.z,
             max_z(p.vertices().map(|v| &v.location)),
         ),
-        EntityType::Text(t) => done(
-            Geometry::Text {
-                position: xy(&t.location),
-                height: t.text_height,
-                rotation: t.rotation.to_radians(),
-                content: t.value.clone(),
-            },
-            t.normal.z,
-            t.location.z,
-        ),
+        EntityType::Text(t) => done(dxf_text_geometry(t), t.normal.z, t.location.z.max(t.second_alignment_point.z)),
         EntityType::MText(t) => done(multiline_text(t), 1.0, t.insertion_point.z),
         EntityType::Ellipse(e) => {
             // 단축은 법선 × 장축이다. 기울어진 타원도 XY 평면에 투영한 모양이 된다.
@@ -610,6 +596,75 @@ fn multiline_text(t: &dx::MText) -> Geometry {
         BottomRight => 8,
     };
     attached_text(xy(&t.insertion_point), attachment, height, rotation, content)
+}
+
+/// DXF `TEXT`의 정렬 모드(`second_alignment_point`, 수평·수직 정렬, `relative_x_scale_factor`)와 제어 코드/MIF를 반영한다.
+fn dxf_text_geometry(t: &dx::Text) -> Geometry {
+    use dxf::enums::{HorizontalTextJustification as H, VerticalTextJustification as V};
+    let content = mtext::plain_line(&t.value);
+    let rotation = t.rotation.to_radians();
+    let wf = if t.relative_x_scale_factor.is_finite() && t.relative_x_scale_factor > 0.05 {
+        t.relative_x_scale_factor
+    } else {
+        1.0
+    };
+    let ins = xy(&t.location);
+    let ha = t.horizontal_text_justification;
+    let va = t.vertical_text_justification;
+    if ha == H::Left && va == V::Baseline {
+        return Geometry::Text { position: ins, height: t.text_height, rotation, content };
+    }
+    let align_pt = xy(&t.second_alignment_point);
+    let anchor = if align_pt.is_finite() && (align_pt.length_squared() > 1e-12 || ins.length_squared() <= 1e-12) {
+        align_pt
+    } else {
+        ins
+    };
+    let est_w = text_width(&content, t.text_height) * wf;
+    match ha {
+        H::Aligned => {
+            let span = anchor - ins;
+            let len = span.length();
+            if len > 1e-6 && est_w > 1e-6 {
+                let height = (t.text_height * len / est_w).clamp(1e-3, t.text_height * 4.0);
+                Geometry::Text { position: ins, height, rotation: span.to_angle(), content }
+            } else {
+                Geometry::Text { position: ins, height: t.text_height, rotation, content }
+            }
+        }
+        H::Fit => {
+            let span = anchor - ins;
+            let len = span.length();
+            if len > 1e-6 && est_w > len {
+                let height = (t.text_height * len / est_w).max(1e-3);
+                Geometry::Text { position: ins, height, rotation: span.to_angle(), content }
+            } else if len > 1e-6 {
+                Geometry::Text { position: ins, height: t.text_height, rotation: span.to_angle(), content }
+            } else {
+                Geometry::Text { position: ins, height: t.text_height, rotation, content }
+            }
+        }
+        _ => {
+            let col = match ha {
+                H::Center | H::Middle => 1.0,
+                H::Right => 2.0,
+                _ => 0.0,
+            };
+            let row_y = match (ha, va) {
+                (H::Middle, _) | (_, V::Middle) => -t.text_height * 0.5,
+                (_, V::Top) => -t.text_height,
+                _ => 0.0,
+            };
+            let u = geom::unit(rotation);
+            let x = -est_w * (col * 0.5);
+            Geometry::Text {
+                position: anchor + u * x + geom::left(u) * row_y,
+                height: t.text_height,
+                rotation,
+                content,
+            }
+        }
+    }
 }
 
 fn type_name(e: &EntityType) -> String {

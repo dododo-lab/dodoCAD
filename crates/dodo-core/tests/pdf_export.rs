@@ -1,6 +1,7 @@
 //! 벡터 PDF의 파일 구조와 종이 위 결과를 콘텐츠 스트림 수준에서 검사한다.
 
 use dodo_core::document::layers;
+use dodo_core::pdf_io::{PdfOptions, PdfOrientation, PdfScope, export_with_options};
 use dodo_core::*;
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -15,8 +16,12 @@ fn content(pdf: &[u8]) -> String {
     };
     let tail = std::str::from_utf8(&pdf[find(0, b"\nxref\n") + 1..]).unwrap();
     let start: usize = tail.split("startxref\n").nth(1).unwrap().lines().next().unwrap().parse().unwrap();
-    assert!(pdf[start..].starts_with(b"xref\n0 6\n"));
-    let table = &pdf[start + 9..start + 9 + 6 * 20];
+    let header = std::str::from_utf8(&pdf[start..])
+        .unwrap_or_else(|e| std::str::from_utf8(&pdf[start..start + e.valid_up_to()]).unwrap());
+    let count: usize = header.strip_prefix("xref\n0 ").expect("xref 헤더").lines().next().unwrap().parse().unwrap();
+    assert!(count >= 6, "최소 6개 엔트리: {count}");
+    let head_len = format!("xref\n0 {count}\n").len();
+    let table = &pdf[start + head_len..start + head_len + count * 20];
     assert_eq!(&table[..20], b"0000000000 65535 f \n");
     for (i, row) in table.chunks(20).enumerate().skip(1) {
         let row = std::str::from_utf8(row).unwrap();
@@ -24,7 +29,7 @@ fn content(pdf: &[u8]) -> String {
         let offset: usize = row[..10].parse().unwrap();
         assert!(pdf[offset..].starts_with(format!("{i} 0 obj\n").as_bytes()), "객체 {i}의 오프셋");
     }
-    assert!(tail.contains("trailer\n<< /Size 6 /Root 1 0 R >>"));
+    assert!(tail.contains(&format!("trailer\n<< /Size {count} /Root 1 0 R >>")));
 
     let length = find(0, b"/Length ") + 8;
     let digits = std::str::from_utf8(&pdf[length..])
@@ -185,12 +190,20 @@ fn only_visible_layers_count_and_locked_layers_print() {
     let far = Geometry::Circle { center: Vec2::splat(1e6), radius: 5.0 };
     draw(&mut ed, layers::NOTE, vec![far, text("숨김", 5.0, 0.0)]);
     let before = export(ed.doc());
-    assert!(!before.0.contains(&shown(b"1:1")) && before.1.len() == 1);
+    assert!(
+        !before.0.contains(&shown(b"1:1")) && before.1.is_empty(),
+        "한글 문자는 경고 없이 벡터 출력: {:?}",
+        before.1
+    );
+    let raw_before = pdf_io::export(ed.doc()).unwrap().0;
+    assert!(raw_before.windows(14).any(|w| w == b"/Subtype /Form"), "한글 Form XObject 포함");
     ed.execute(Command::SetLayerVisible { layer: layers::NOTE, visible: false }).unwrap();
     ed.execute(Command::SetLayerLocked { layer: layers::OUTLINE, locked: true }).unwrap();
     let (c, warnings) = export(ed.doc());
     assert!(warnings.is_empty(), "숨긴 문자는 경고하지 않는다");
     assert!(operands(&c, "c").is_empty());
+    let raw_after = pdf_io::export(ed.doc()).unwrap().0;
+    assert!(!raw_after.windows(14).any(|w| w == b"/Subtype /Form"), "숨긴 한글은 Form XObject에 넣지 않는다");
     for s in ["1:1", "Layers 7", "Entities 1"] {
         assert!(c.contains(&shown(s.as_bytes())), "{s}");
     }
@@ -333,13 +346,23 @@ fn rotated_multiline_text_and_symbols() {
 
 #[test]
 fn unsupported_characters_warn_once() {
-    let mut ed = drawing(layers::NOTE, vec![text("볼트 M8", 5.0, 0.0), text("홀", 5.0, 0.0)]);
+    let mut ed = drawing(layers::NOTE, vec![text("볼트 M8", 5.0, 0.0), text("45m, -3℃", 5.0, 0.0)]);
     draw(&mut ed, layers::NOTE, vec![rect(1000.0, 10.0)]);
     let mut doc = ed.doc().clone();
     doc.name = "도면 A".into();
     let (c, warnings) = export(&doc);
-    assert_eq!(warnings, ["PDF 기본 글꼴에 없는 문자 5개를 ?로 바꿨습니다"]);
-    assert!(c.contains(&shown(b"?? M8")) && c.contains(&shown(b"?? A")));
+    assert!(warnings.is_empty(), "한글과 ℃는 벡터 글리프로 출력: {warnings:?}");
+    let raw = pdf_io::export(&doc).unwrap().0;
+    assert!(raw.windows(14).any(|w| w == b"/Subtype /Form"));
+    assert!(c.contains("/G0 Do"));
+    assert!(!c.contains(&shown(b"?? M8")) && !c.contains(&shown(b"?? A")));
+
+    // 어떤 시스템 글꼴에도 없는 사설 영역(PUA) 문자는 ?로 대체하고 한 번 경고한다.
+    let mut pua = drawing(layers::NOTE, vec![text("\u{E000} M8", 5.0, 0.0)]);
+    pua.execute(Command::Draw { layer: Some(layers::NOTE), geometry: vec![rect(100.0, 10.0)] }).unwrap();
+    let (c_pua, w_pua) = export(pua.doc());
+    assert_eq!(w_pua, ["PDF 글꼴에서 찾을 수 없는 문자 1개를 ?로 바꿨습니다"]);
+    assert!(c_pua.contains(&shown(b"? M8")));
 }
 
 #[test]
@@ -348,5 +371,253 @@ fn huge_and_distant_drawings_stay_finite() {
     let (c, _) = export(ed.doc());
     for p in operands(body(&c), "m").into_iter().chain(operands(body(&c), "l")) {
         assert!(p[0] > 0.0 && p[0] < PORTRAIT.0 && p[1] > 0.0 && p[1] < PORTRAIT.1);
+    }
+}
+
+// ── 범위·방향·도면틀·색 옵션 ─────────────────────────────────────
+
+const INK: [f64; 3] = [0x17 as f64 / 255.0, 0x23 as f64 / 255.0, 0x33 as f64 / 255.0];
+
+fn region(ax: f64, ay: f64, bx: f64, by: f64) -> Aabb {
+    Aabb { min: Vec2::new(ax, ay), max: Vec2::new(bx, by) }
+}
+
+fn cropped(r: Aabb) -> PdfOptions {
+    PdfOptions { scope: PdfScope::Region(r), ..PdfOptions::default() }
+}
+
+fn page_of(pdf: &[u8]) -> (f64, f64) {
+    let text = String::from_utf8_lossy(pdf).into_owned();
+    let v = text.split("/MediaBox [0 0 ").nth(1).unwrap().split(']').next().unwrap();
+    let (w, h) = v.split_once(' ').unwrap();
+    (w.parse().unwrap(), h.parse().unwrap())
+}
+
+/// 클리핑 사각형(mm)과, 클립 안쪽·바깥쪽 콘텐츠.
+fn clip(content: &str) -> ([f64; 4], String, String) {
+    let boxes = operands(content, "re W n");
+    assert_eq!(boxes.len(), 1, "클립은 하나다");
+    let (before, after) = content.split_once("re W n\n").unwrap();
+    assert_eq!(before.lines().count(), 2, "본문보다 먼저 q와 사각형이 온다");
+    assert!(before.starts_with("q\n"));
+    // 짝이 맞는 Q까지가 클립 안쪽이다.
+    let (mut depth, mut end) = (1, 0);
+    for line in after.split_inclusive('\n') {
+        match line {
+            "q\n" => depth += 1,
+            "Q\n" => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            break;
+        }
+        end += line.len();
+    }
+    assert_eq!(depth, 0);
+    let b = &boxes[0];
+    (std::array::from_fn(|i| b[i] / PT), after[..end].into(), after[end + 2..].into())
+}
+
+fn near(a: &[f64], b: &[f64]) {
+    assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3), "{a:?} != {b:?}");
+}
+
+#[test]
+fn default_options_reproduce_the_original_export() {
+    let options = PdfOptions::default();
+    assert_eq!(
+        options,
+        PdfOptions {
+            title: None,
+            scope: PdfScope::All,
+            orientation: PdfOrientation::Auto,
+            show_frame: true,
+            monochrome: false
+        }
+    );
+    let mut korean = drawing(layers::NOTE, vec![text("볼트 \u{E000}", 5.0, 0.3)]);
+    draw(&mut korean, layers::OUTLINE, vec![rect(900.0, 300.0)]);
+    for doc in [&sample::bracket(), korean.doc(), &Document::new("")] {
+        assert_eq!(export_with_options(doc, &options), pdf_io::export(doc));
+        let titled = PdfOptions { title: Some("Rev B".into()), ..PdfOptions::default() };
+        assert_eq!(export_with_options(doc, &titled).unwrap().0, pdf_io::export_pdf(doc, "Rev B"));
+    }
+    // 도면 전체 출력에는 클립이 없다.
+    assert!(!export(&sample::bracket()).0.contains(" W n"));
+}
+
+#[test]
+fn orientation_follows_the_scope_or_the_choice() {
+    use PdfOrientation::*;
+    let ed = drawing(layers::OUTLINE, vec![rect(200.0, 100.0)]);
+    let id = ed.doc().entities().next().unwrap().id;
+    let square = region(0.0, 0.0, 50.0, 50.0);
+    for (scope, orientation, page) in [
+        (PdfScope::All, Auto, LANDSCAPE),
+        (PdfScope::All, Portrait, PORTRAIT),
+        (PdfScope::Selection(vec![id]), Auto, LANDSCAPE),
+        (PdfScope::Selection(vec![id]), Portrait, PORTRAIT),
+        (PdfScope::Region(region(0.0, 0.0, 120.0, 80.0)), Auto, LANDSCAPE),
+        (PdfScope::Region(region(0.0, 0.0, 80.0, 120.0)), Auto, PORTRAIT),
+        (PdfScope::Region(square), Auto, PORTRAIT),
+        (PdfScope::Region(square), Landscape, LANDSCAPE),
+        (PdfScope::Region(region(0.0, 0.0, 120.0, 80.0)), Portrait, PORTRAIT),
+    ] {
+        for show_frame in [true, false] {
+            let options = PdfOptions { scope: scope.clone(), orientation, show_frame, ..PdfOptions::default() };
+            let (pdf, _) = export_with_options(ed.doc(), &options).unwrap();
+            content(&pdf);
+            assert_eq!(page_of(&pdf), page, "{options:?}");
+        }
+    }
+}
+
+#[test]
+fn frameless_output_has_no_title_block_and_uses_the_wider_area() {
+    let mut doc = drawing(layers::OUTLINE, vec![rect(1000.0, 100.0)]).doc().clone();
+    doc.name = "도면".into();
+    let options = PdfOptions { show_frame: false, ..PdfOptions::default() };
+    let (pdf, warnings) = export_with_options(&doc, &options).unwrap();
+    let c = content(&pdf);
+    assert!(warnings.is_empty() && !c.contains("Tj") && !c.contains(" Do"));
+    assert!(!pdf.windows(14).any(|w| w == b"/Subtype /Form"), "쓰지 않는 표제란 글리프는 준비하지 않는다");
+    // 선폭 0.25mm를 포함해 10mm 여백 안쪽의 폭 277mm를 채운다.
+    let x: Vec<f64> = operands(&c, "m").iter().chain(&operands(&c, "l")).map(|p| p[0] / PT).collect();
+    let (lo, hi) = (x.iter().copied().fold(f64::MAX, f64::min), x.iter().copied().fold(f64::MIN, f64::max));
+    assert!((lo - 10.125).abs() < 0.05 && (hi - 286.875).abs() < 0.05, "{lo} {hi}");
+}
+
+/// 120×80mm 영역을 가로·무틀로 내보내면 277mm 폭을 채우고 위아래에 같은 여백이 남는다.
+#[test]
+fn region_fills_the_width_at_an_exact_scale() {
+    let r = region(-60.0, -40.0, 60.0, 40.0);
+    let ed = drawing(layers::OUTLINE, vec![line(-60.0, -40.0, 60.0, 40.0), line(-500.0, 0.0, 500.0, 0.0)]);
+    let options = PdfOptions { show_frame: false, orientation: PdfOrientation::Landscape, ..cropped(r) };
+    let c = content(&export_with_options(ed.doc(), &options).unwrap().0);
+    let (b, inside, outside) = clip(&c);
+    let height = 80.0 * 277.0 / 120.0;
+    near(&b, &[10.0, 105.0 - height / 2.0, 277.0, height]);
+    assert!(outside.is_empty());
+    let mm = |p: &[f64]| [p[0] / PT, p[1] / PT];
+    let (starts, ends) = (operands(&inside, "m"), operands(&inside, "l"));
+    near(&mm(&starts[0]), &[10.0, 105.0 - height / 2.0]);
+    near(&mm(&ends[0]), &[287.0, 105.0 + height / 2.0]);
+    // 경계를 넘는 선은 원래 길이대로 쓰고 클립이 자른다.
+    near(&mm(&starts[1]), &[148.5 - 500.0 * 277.0 / 120.0, 105.0]);
+}
+
+#[test]
+fn region_clip_covers_the_body_but_not_the_frame() {
+    let doc = sample::bracket();
+    // 폭 130.5mm는 261mm로 확대되고 폭 2610mm는 1:10으로 줄어든다.
+    for (r, label) in [(region(-65.25, -10.0, 65.25, 10.0), "2:1"), (region(-1305.0, -50.0, 1305.0, 50.0), "1:10")] {
+        let c = content(&export_with_options(&doc, &cropped(r)).unwrap().0);
+        let (b, inside, outside) = clip(&c);
+        let height = r.size().y * 261.0 / r.size().x;
+        near(&b, &[18.0, 117.0 - height / 2.0, 261.0, height]);
+        assert!(!inside.is_empty() && !inside.contains(&shown(b"dodoCAD")));
+        for s in [label, "dodoCAD", "Bracket_01"] {
+            assert!(outside.contains(&shown(s.as_bytes())), "{s}");
+        }
+        assert_eq!(outside.lines().filter(|l| *l == "q").count(), 1, "클립 밖에는 도면틀뿐이다");
+    }
+}
+
+#[test]
+fn region_collects_touching_visible_entities_only() {
+    let mut ed = drawing(
+        layers::OUTLINE,
+        vec![line(-5.0, 5.0, 5.0, 5.0), line(10.0, 0.0, 20.0, 0.0), line(10.1, 0.0, 20.0, 0.0)],
+    );
+    draw(&mut ed, layers::NOTE, vec![line(1.0, 1.0, 2.0, 2.0)]);
+    ed.execute(Command::SetLayerVisible { layer: layers::NOTE, visible: false }).unwrap();
+    let r = region(0.0, 0.0, 10.0, 10.0);
+    let c = content(&export_with_options(ed.doc(), &cropped(r)).unwrap().0);
+    assert!(c.contains(&shown(b"Entities 2")), "걸친 선과 닿은 선만 담는다");
+    // 유효한 빈 공간은 그대로 빈 도면으로 나온다.
+    let empty = content(&export_with_options(ed.doc(), &cropped(region(500.0, 500.0, 600.0, 550.0))).unwrap().0);
+    assert!(clip(&empty).1.is_empty() && empty.contains(&shown(b"Entities 0")));
+}
+
+#[test]
+fn invalid_regions_never_fall_back_to_the_whole_drawing() {
+    let doc = sample::bracket();
+    for r in [
+        region(0.0, 0.0, 0.0, 10.0),
+        region(0.0, 0.0, 10.0, 1e-6),
+        region(10.0, 0.0, 0.0, 10.0),
+        region(0.0, 10.0, 10.0, 0.0),
+        region(f64::NAN, 0.0, 10.0, 10.0),
+        region(0.0, 0.0, f64::INFINITY, 10.0),
+        region(-f64::MAX, 0.0, f64::MAX, 10.0),
+        Aabb::EMPTY,
+    ] {
+        assert!(matches!(export_with_options(&doc, &cropped(r)), Err(CadError::InvalidGeometry(_))), "{r:?}");
+    }
+    // 한계 바로 위와 극단적인 비율은 양의 클립으로 나온다.
+    for r in [region(0.0, 0.0, 1.1e-6, 1.1e-6), region(-1e8, 0.0, 1e8, 1e-3)] {
+        let b = operands(&content(&export_with_options(&doc, &cropped(r)).unwrap().0), "re W n");
+        assert!(b[0][2] > 0.0 && b[0][3] > 0.0, "{b:?}");
+    }
+}
+
+#[test]
+fn selection_keeps_document_order_and_skips_hidden_objects() {
+    let mut ed = drawing(layers::OUTLINE, vec![line(0.0, 0.0, 30.0, 0.0), line(0.0, 0.0, 10.0, 20.0)]);
+    draw(&mut ed, layers::HOLES, vec![Geometry::Circle { center: Vec2::ZERO, radius: 5.0 }]);
+    draw(&mut ed, layers::NOTE, vec![line(0.0, 0.0, 999.0, 0.0)]);
+    ed.execute(Command::SetLayerVisible { layer: layers::NOTE, visible: false }).unwrap();
+    let ids: Vec<EntityId> = ed.doc().entities().map(|e| e.id).collect();
+    let selected = |ids: Vec<EntityId>| {
+        export_with_options(ed.doc(), &PdfOptions { scope: PdfScope::Selection(ids), ..PdfOptions::default() })
+    };
+    let picked = selected(vec![ids[2], ids[0], ids[2], ids[3], 9999]).unwrap();
+    assert_eq!(picked, selected(vec![ids[0], ids[2]]).unwrap());
+    let c = content(&picked.0);
+    assert!(c.contains(&shown(b"Entities 2")) && !c.contains(" W n"));
+    assert_eq!((operands(body(&c), "l").len(), operands(body(&c), "c").len()), (1, 4));
+    for none in [vec![], vec![ids[3]], vec![9999]] {
+        assert!(matches!(selected(none), Err(CadError::NotFound(_))));
+    }
+}
+
+#[test]
+fn monochrome_uses_one_ink_and_keeps_dashes() {
+    let mut ed = Editor::new(Document::new("Test"));
+    for layer in 1..=8 {
+        draw(&mut ed, layer, vec![line(0.0, layer as f64, 50.0, layer as f64), text("가", 5.0, 0.0)]);
+    }
+    let options = PdfOptions { monochrome: true, ..PdfOptions::default() };
+    let c = content(&export_with_options(ed.doc(), &options).unwrap().0);
+    for op in ["RG", "rg"] {
+        let colors = operands(&c, op);
+        assert_eq!(colors.len(), 17, "객체 16개와 도면틀");
+        for color in colors {
+            assert!(color.iter().zip(INK).all(|(a, b)| (a - b).abs() < 1e-4));
+        }
+    }
+    let color = export(ed.doc()).0;
+    for dash in ["[6 3 1.5 3] 0 d", "[4 3] 0 d"] {
+        assert_eq!(c.matches(dash).count(), color.matches(dash).count());
+    }
+    assert_eq!(operands(&c, "w"), operands(&color, "w"), "선폭은 그대로다");
+}
+
+/// 한글 외곽선(Form XObject)도 클립 안에서 그려지고 경고가 없다.
+#[test]
+fn korean_glyphs_are_drawn_inside_the_clip() {
+    let mut ed = drawing(layers::NOTE, vec![text("볼트 체결부", 5.0, 0.0)]);
+    let length = DimensionKind::Linear { a: Vec2::ZERO, b: Vec2::new(300.0, 0.0), offset: 10.0 };
+    draw(&mut ed, layers::DIMENSION, vec![dimension(length, None)]);
+    for monochrome in [false, true] {
+        for show_frame in [false, true] {
+            let options = PdfOptions { monochrome, show_frame, ..cropped(region(0.0, 0.0, 20.0, 12.0)) };
+            let (pdf, warnings) = export_with_options(ed.doc(), &options).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert!(pdf.windows(14).any(|w| w == b"/Subtype /Form"));
+            let (_, inside, outside) = clip(&content(&pdf));
+            assert_eq!(inside.matches(" Do\n").count(), 5);
+            assert!(!outside.contains(" Do\n") && outside.is_empty() != show_frame);
+        }
     }
 }

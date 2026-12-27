@@ -2,11 +2,16 @@
 //!
 //! 표시 중인 2D 도면을 A4 한 장에 맞춘다. 도형은 축척을 적용한 종이 좌표(mm)로 옮긴 뒤 pt로 쓰므로
 //! 선폭·대시·치수 문자는 축척과 무관하게 종이 위의 크기를 지킨다.
+//! 기본 글꼴(Helvetica WinAnsi)에 없는 한글·기호는 시스템 글꼴의 벡터 외곽선(Form XObject)으로 넣는다.
+
+mod glyphs;
 
 use crate::document::layers;
 use crate::entity::TEXT_LINE_SPACING;
 use crate::geom::{Aabb, Seg, Similarity, left, unit};
-use crate::{CadError, DimensionKind, Document, Entity, Geometry, Layer, LineType, Result, Vec2};
+use crate::{CadError, DimensionKind, Document, Entity, EntityId, Geometry, Layer, LineType, Result, Vec2};
+use glyphs::{FormGlyph, GlyphBank, PreparedText, TextPiece, win_ansi_width};
+use std::collections::HashSet;
 use std::f64::consts::FRAC_PI_2;
 use std::fmt::Write;
 
@@ -14,6 +19,10 @@ use std::fmt::Write;
 const PT: f64 = 72.0 / 25.4;
 const A4: (f64, f64) = (297.0, 210.0);
 const MARGIN: f64 = 12.0;
+/// 도면틀을 뺐을 때 사방에 두는 여백(mm).
+const BARE_MARGIN: f64 = 10.0;
+/// 이 값 이하의 폭이나 높이는 영역으로 보지 않는다(mm).
+const MIN_REGION: f64 = 1e-6;
 /// 표제란의 크기와 도면명 칸·하단 칸의 폭(mm).
 const TITLE: Vec2 = Vec2::new(104.0, 24.0);
 const TITLE_NAME: f64 = 76.0;
@@ -77,55 +86,190 @@ const WIDTHS: [u16; 224] = [
     556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
 ];
 
+/// 내보낼 범위. 어느 범위든 표시 중인 레이어만 쓴다.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum PdfScope {
+    #[default]
+    All,
+    /// 월드 좌표(mm) 사각형의 안쪽만 잘라 낸다.
+    Region(Aabb),
+    /// 고른 객체 전체.
+    Selection(Vec<EntityId>),
+}
+
+/// A4 용지 방향. 자동은 출력 범위의 폭이 높이보다 크면 가로다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PdfOrientation {
+    #[default]
+    Auto,
+    Landscape,
+    Portrait,
+}
+
+impl PdfOrientation {
+    /// `size`는 자동일 때 방향을 정하는 출력 범위의 크기다.
+    fn page(self, size: Vec2) -> Vec2 {
+        let landscape = match self {
+            Self::Auto => size.x > size.y + 1e-6,
+            Self::Landscape => true,
+            Self::Portrait => false,
+        };
+        if landscape { Vec2::new(A4.0, A4.1) } else { Vec2::new(A4.1, A4.0) }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfOptions {
+    /// 표제란의 도면명. 없으면 문서 이름을 쓴다.
+    pub title: Option<String>,
+    pub scope: PdfScope,
+    pub orientation: PdfOrientation,
+    /// 도면틀과 표제란을 넣는다.
+    pub show_frame: bool,
+    /// 모든 선과 문자를 한 가지 잉크로 찍는다.
+    pub monochrome: bool,
+}
+
+impl Default for PdfOptions {
+    fn default() -> Self {
+        Self {
+            title: None,
+            scope: PdfScope::All,
+            orientation: PdfOrientation::Auto,
+            show_frame: true,
+            monochrome: false,
+        }
+    }
+}
+
 /// 표시 중인 도면을 A4 한 장의 PDF로 내보낸다. 두 번째 값은 형식상 잃는 정보의 목록이다.
 pub fn export(doc: &Document) -> Result<(Vec<u8>, Vec<String>)> {
-    render(doc, &doc.name)
+    export_with_options(doc, &PdfOptions::default())
 }
 
 /// 표제란의 도면명을 바꿔 PDF 바이트만 얻는다. 내보낼 수 없는 도면이면 빈 배열이다.
 ///
 /// 오류와 경고가 필요하면 [`export`]를 쓴다.
 pub fn export_pdf(doc: &Document, title: &str) -> Vec<u8> {
-    render(doc, title).map(|(bytes, _)| bytes).unwrap_or_default()
+    let options = PdfOptions { title: Some(title.into()), ..PdfOptions::default() };
+    export_with_options(doc, &options).map(|(bytes, _)| bytes).unwrap_or_default()
 }
 
-fn render(doc: &Document, title: &str) -> Result<(Vec<u8>, Vec<String>)> {
-    let items: Vec<(&Entity, Pen)> =
-        doc.entities().filter_map(|e| doc.layer(e.layer).filter(|l| l.visible).map(|l| (e, Pen::of(e, l)))).collect();
-    let (page, sheet) = fit(&items)?;
+/// 범위·방향·도면틀·색을 골라 A4 한 장의 PDF로 내보낸다. 잘못된 범위는 전체 도면으로 대신하지 않고 오류로 알린다.
+pub fn export_with_options(doc: &Document, options: &PdfOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    let items = collect(doc, options)?;
+    let mut bank = GlyphBank::default();
+    let layout = match options.scope {
+        PdfScope::Region(region) => Layout::region(&items, region, options, &mut bank),
+        PdfScope::All | PdfScope::Selection(_) => Layout::fit(&items, options, &mut bank)?,
+    };
+    let Layout { page, sheet, shift, clip } = layout;
 
     let mut missing = sheet.missing;
     let mut out = Content::default();
-    let area = area(page);
-    let shift = if sheet.ink.is_empty() { Vec2::ZERO } else { area.center() - sheet.ink.center() };
+    if let Some(clip) = clip {
+        out.begin_clip(clip);
+    }
     for (pen, marks) in &sheet.items {
         out.entity(pen, marks, shift);
     }
-    let layer_count = doc.layers().iter().filter(|l| l.visible).count();
-    out.frame(page, title, sheet.scale, layer_count, items.len(), &mut missing);
+    if clip.is_some() {
+        out.op("Q");
+    }
+    if options.show_frame {
+        let title = options.title.as_deref().unwrap_or(&doc.name);
+        let layer_count = doc.layers().iter().filter(|l| l.visible).count();
+        out.frame(page, title, sheet.scale, layer_count, items.len(), &mut bank, &mut missing);
+    }
     if out.invalid {
         return Err(CadError::geometry("유효하지 않은 좌표가 있어 PDF로 내보낼 수 없습니다"));
     }
     let warnings = match missing {
         0 => vec![],
-        n => vec![format!("PDF 기본 글꼴에 없는 문자 {n}개를 ?로 바꿨습니다")],
+        n => vec![format!("PDF 글꼴에서 찾을 수 없는 문자 {n}개를 ?로 바꿨습니다")],
     };
-    Ok((file(page, out.text.as_bytes()), warnings))
+    Ok((file(page, out.text.as_bytes(), &bank.glyphs), warnings))
 }
 
-/// 도면·주석이 들어갈 수 있는 종이 영역. 표제란 위로 6mm를 띄운다.
-fn area(page: Vec2) -> Aabb {
-    Aabb { min: Vec2::new(18.0, 42.0), max: page - Vec2::splat(18.0) }
+/// 범위에 드는 표시 객체와 펜을 문서 순서대로 모은다.
+fn collect<'a>(doc: &'a Document, options: &PdfOptions) -> Result<Vec<(&'a Entity, Pen)>> {
+    let visible = doc.entities().filter_map(|e| doc.layer(e.layer).filter(|l| l.visible).map(|l| (e, l)));
+    let pen = |(e, l): (&'a Entity, &Layer)| (e, Pen::of(e, l, options.monochrome));
+    match &options.scope {
+        PdfScope::All => Ok(visible.map(pen).collect()),
+        PdfScope::Region(region) => {
+            validate_region(*region)?;
+            Ok(visible.filter(|(e, _)| e.geometry.bbox().intersects(*region)).map(pen).collect())
+        }
+        PdfScope::Selection(ids) => {
+            let ids: HashSet<EntityId> = ids.iter().copied().collect();
+            let items: Vec<_> = visible.filter(|(e, _)| ids.contains(&e.id)).map(pen).collect();
+            if items.is_empty() {
+                return Err(CadError::NotFound("내보낼 객체를 먼저 선택하세요".into()));
+            }
+            Ok(items)
+        }
+    }
+}
+
+fn validate_region(region: Aabb) -> Result<()> {
+    let (size, center) = (region.size(), region.center());
+    if ![region.min, region.max, size, center].iter().all(|v| v.is_finite()) {
+        return Err(CadError::geometry("PDF 영역의 좌표가 올바르지 않습니다"));
+    }
+    if !size.cmpgt(Vec2::splat(MIN_REGION)).all() {
+        return Err(CadError::geometry("영역이 너무 작습니다. 더 넓게 지정하세요"));
+    }
+    Ok(())
+}
+
+/// 도면·주석이 들어갈 수 있는 종이 영역. 도면틀이 있으면 표제란 위로 6mm를 띄운다.
+fn area(page: Vec2, show_frame: bool) -> Aabb {
+    if show_frame {
+        Aabb { min: Vec2::new(18.0, 42.0), max: page - Vec2::splat(18.0) }
+    } else {
+        Aabb { min: Vec2::splat(BARE_MARGIN), max: page - Vec2::splat(BARE_MARGIN) }
+    }
+}
+
+/// 용지 위에 자리를 잡은 도면.
+struct Layout {
+    page: Vec2,
+    sheet: Sheet,
+    /// [`Sheet`]의 좌표를 용지 위치로 옮기는 거리.
+    shift: Vec2,
+    /// 본문을 가둘 종이 사각형(mm).
+    clip: Option<Aabb>,
+}
+
+impl Layout {
+    /// 주석과 선폭까지 모두 들어가게 맞추고 잉크를 가운데에 놓는다.
+    fn fit(items: &[(&Entity, Pen)], options: &PdfOptions, bank: &mut GlyphBank) -> Result<Self> {
+        let (page, sheet) = fit(items, options, bank)?;
+        let center = area(page, options.show_frame).center();
+        let shift = if sheet.ink.is_empty() { Vec2::ZERO } else { center - sheet.ink.center() };
+        Ok(Self { page, sheet, shift, clip: None })
+    }
+
+    /// 영역이 작도 영역을 채우도록 확대·축소하고 가운데를 맞춘다. 종횡비 차이로 남는 자리는 비워 둔다.
+    fn region(items: &[(&Entity, Pen)], region: Aabb, options: &PdfOptions, bank: &mut GlyphBank) -> Self {
+        let page = options.orientation.page(region.size());
+        let area = area(page, options.show_frame);
+        let scale = (region.size() / area.size()).max_element().clamp(1e-4, 1e9);
+        let sheet = Sheet::new(items, region.center(), scale, bank);
+        let half = region.size() * 0.5 / scale;
+        let clip = Aabb { min: (area.center() - half).max(area.min), max: (area.center() + half).min(area.max) };
+        Self { page, sheet, shift: area.center(), clip: Some(clip) }
+    }
 }
 
 /// 용지 방향과 축척을 정한다. 종이 크기가 고정된 주석과 선폭까지 작도 영역에 들어가야 한다.
-fn fit(items: &[(&Entity, Pen)]) -> Result<(Vec2, Sheet)> {
+fn fit(items: &[(&Entity, Pen)], options: &PdfOptions, bank: &mut GlyphBank) -> Result<(Vec2, Sheet)> {
     let bounds = items.iter().fold(Aabb::EMPTY, |b, (e, _)| b.union(e.geometry.bbox()));
     let center = if bounds.is_empty() { Vec2::ZERO } else { bounds.center() };
-    let actual = Sheet::new(items, center, 1.0);
-    let size = actual.ink_size();
-    let page = if size.x > size.y + 1e-6 { Vec2::new(A4.0, A4.1) } else { Vec2::new(A4.1, A4.0) };
-    let room = area(page).size();
+    let actual = Sheet::new(items, center, 1.0, bank);
+    let page = options.orientation.page(actual.ink_size());
+    let room = area(page, options.show_frame).size();
 
     let model = actual.model_size();
     let mut sheet = actual;
@@ -135,7 +279,7 @@ fn fit(items: &[(&Entity, Pen)]) -> Result<(Vec2, Sheet)> {
             break;
         }
         if scale != sheet.scale {
-            sheet = Sheet::new(items, center, scale);
+            sheet = Sheet::new(items, center, scale, bank);
         }
         if sheet.ink_size().cmple(room + Vec2::splat(1e-6)).all() {
             return Ok((page, sheet));
@@ -152,6 +296,11 @@ fn fit(items: &[(&Entity, Pen)]) -> Result<(Vec2, Sheet)> {
 /// 1 이상으로 소수 셋째 자리까지 올린 축척.
 fn ceil_scale(x: f64) -> f64 {
     ((x * 1000.0 - 1e-6).ceil() / 1000.0).max(1.0)
+}
+
+/// 표제란의 축척 표기. 확대 출력은 `2:1`처럼 적는다.
+fn scale_label(scale: f64) -> String {
+    if scale >= 1.0 { format!("1:{}", decimal(scale, 3)) } else { format!("{}:1", decimal(1.0 / scale, 3)) }
 }
 
 fn rgb(v: u32) -> [u8; 3] {
@@ -175,10 +324,10 @@ struct Pen {
 }
 
 impl Pen {
-    fn of(e: &Entity, layer: &Layer) -> Self {
+    fn of(e: &Entity, layer: &Layer, monochrome: bool) -> Self {
         let outline = layer.id == layers::OUTLINE && !e.construction && !e.geometry.is_annotation();
         Self {
-            color: print_color(layer.color),
+            color: if monochrome { INK } else { print_color(layer.color) },
             width: if outline { OUTLINE_WIDTH } else { THIN_WIDTH },
             line_type: layer.line_type,
         }
@@ -197,12 +346,12 @@ struct TextRun {
     dir: Vec2,
     /// 글꼴 크기(mm).
     size: f64,
-    bytes: Vec<u8>,
+    prepared: PreparedText,
 }
 
 impl TextRun {
     fn corners(&self) -> [Vec2; 4] {
-        let along = self.dir * text_width(&self.bytes) * self.size;
+        let along = self.dir * self.prepared.width_em * self.size;
         let up = left(self.dir) * self.size;
         let (low, high) = (self.origin - up * DESCENT, self.origin + up * ASCENT);
         [low, low + along, high + along, high]
@@ -221,11 +370,11 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn new(items: &[(&Entity, Pen)], center: Vec2, scale: f64) -> Self {
+    fn new(items: &[(&Entity, Pen)], center: Vec2, scale: f64, bank: &mut GlyphBank) -> Self {
         let to_paper = Similarity { x_axis: Vec2::X / scale, y_axis: Vec2::Y / scale, offset: -center / scale };
         let mut sheet = Self { scale, items: vec![], model: Aabb::EMPTY, ink: Aabb::EMPTY, missing: 0 };
         for (e, pen) in items {
-            let mut b = Builder { sheet: &mut sheet, to_paper, half_width: pen.width * 0.5, marks: vec![] };
+            let mut b = Builder { sheet: &mut sheet, bank, to_paper, half_width: pen.width * 0.5, marks: vec![] };
             b.geometry(&e.geometry);
             let marks = b.marks;
             sheet.items.push((Pen { ..*pen }, marks));
@@ -242,6 +391,7 @@ impl Sheet {
 
 struct Builder<'a> {
     sheet: &'a mut Sheet,
+    bank: &'a mut GlyphBank,
     to_paper: Similarity,
     half_width: f64,
     marks: Vec<Mark>,
@@ -295,7 +445,7 @@ impl Builder<'_> {
                         origin: origin - left(dir) * height * TEXT_LINE_SPACING * i as f64,
                         dir,
                         size: height / CAP_HEIGHT,
-                        bytes: encode(line, &mut self.sheet.missing),
+                        prepared: self.bank.prepare(line, &mut self.sheet.missing),
                     };
                     let b = self.text(run);
                     self.sheet.model = self.sheet.model.union(b);
@@ -322,7 +472,7 @@ impl Builder<'_> {
                 self.model_path(vec![s], false);
             }
         }
-        let label = Label::new(label, &mut self.sheet.missing);
+        let label = Label::new(label, self.bank, &mut self.sheet.missing);
         let at = |p: Vec2| self.to_paper.point(p);
         match *d {
             DimensionKind::Linear { a, b, offset } => {
@@ -372,26 +522,26 @@ impl Builder<'_> {
 
     /// 대문자 높이의 가운데를 `center`에 맞춘 치수 문자.
     fn label(&mut self, label: Label, center: Vec2, dir: Vec2) {
-        if label.bytes.is_empty() {
+        if label.prepared.is_empty() {
             return;
         }
         let dir = readable(dir);
         let origin = center - dir * label.width * 0.5 - left(dir) * label.size * CAP_HEIGHT * 0.5;
-        self.text(TextRun { origin, dir, size: label.size, bytes: label.bytes });
+        self.text(TextRun { origin, dir, size: label.size, prepared: label.prepared });
     }
 }
 
 struct Label {
-    bytes: Vec<u8>,
+    prepared: PreparedText,
     size: f64,
     width: f64,
 }
 
 impl Label {
-    fn new(text: &str, missing: &mut usize) -> Self {
-        let bytes = encode(text, missing);
-        let (size, width) = shrink(&bytes, LABEL_SIZE, LABEL_MAX_WIDTH);
-        Self { bytes, size, width }
+    fn new(text: &str, bank: &mut GlyphBank, missing: &mut usize) -> Self {
+        let prepared = bank.prepare(text, missing);
+        let (size, width) = shrink_em(prepared.width_em, LABEL_SIZE, LABEL_MAX_WIDTH);
+        Self { prepared, size, width }
     }
 }
 
@@ -405,6 +555,7 @@ fn readable(dir: Vec2) -> Vec2 {
 }
 
 /// 유니코드를 WinAnsi(CP1252) 바이트로 바꾼다. 표현할 수 없는 문자는 `?`로 대신하고 개수를 센다.
+#[cfg(test)]
 fn encode(text: &str, missing: &mut usize) -> Vec<u8> {
     text.chars()
         .map(|c| match c {
@@ -421,14 +572,8 @@ fn encode(text: &str, missing: &mut usize) -> Vec<u8> {
         .collect()
 }
 
-/// 글꼴 크기 1에 대한 폭.
-fn text_width(bytes: &[u8]) -> f64 {
-    bytes.iter().map(|&b| f64::from(WIDTHS[usize::from(b.max(0x20)) - 0x20])).sum::<f64>() / 1000.0
-}
-
 /// `max` 폭에 들어가도록 줄인 글꼴 크기와 그때의 폭.
-fn shrink(bytes: &[u8], size: f64, max: f64) -> (f64, f64) {
-    let em = text_width(bytes);
+fn shrink_em(em: f64, size: f64, max: f64) -> (f64, f64) {
     let size = if em * size > max { max / em } else { size };
     (size, em * size)
 }
@@ -472,6 +617,17 @@ impl Content {
             }
             self.op(op);
         }
+    }
+
+    /// 그래픽 상태를 저장하고 이후의 그리기를 사각형 안에 가둔다. `Q`로 푼다.
+    fn begin_clip(&mut self, clip: Aabb) {
+        self.op("q");
+        self.point(clip.min);
+        // 아주 가는 영역도 반올림으로 폭이 0이 되지 않게 한다.
+        for v in (clip.size() * PT).max(Vec2::splat(1e-3)).to_array() {
+            self.number(v, 3);
+        }
+        self.op("re W n");
     }
 
     fn entity(&mut self, pen: &Pen, marks: &[Mark], shift: Vec2) {
@@ -542,23 +698,54 @@ impl Content {
     }
 
     fn run(&mut self, t: &TextRun, shift: Vec2) {
-        self.text.push_str("BT /F1 ");
         // 아주 작은 축척에서도 글꼴 크기가 0이 되지 않게 한다.
-        self.number((t.size * PT).max(1e-4), 4);
-        self.text.push_str("Tf ");
-        for v in [t.dir.x, t.dir.y, -t.dir.y, t.dir.x] {
-            self.number(v, 6);
+        let sz_pt = (t.size * PT).max(1e-4);
+        let mut cursor = t.origin + shift;
+        for piece in &t.prepared.pieces {
+            match piece {
+                TextPiece::WinAnsi(bytes) => {
+                    self.text.push_str("BT /F1 ");
+                    self.number(sz_pt, 4);
+                    self.text.push_str("Tf ");
+                    for v in [t.dir.x, t.dir.y, -t.dir.y, t.dir.x] {
+                        self.number(v, 6);
+                    }
+                    self.point(cursor);
+                    self.text.push_str("Tm <");
+                    for b in bytes {
+                        let _ = write!(self.text, "{b:02X}");
+                    }
+                    self.op("> Tj ET");
+                    cursor += t.dir * win_ansi_width(bytes) * t.size;
+                }
+                TextPiece::Outline { xobj, advance } => {
+                    if let Some(id) = xobj {
+                        self.op("q");
+                        for v in [t.dir.x * sz_pt, t.dir.y * sz_pt, -t.dir.y * sz_pt, t.dir.x * sz_pt] {
+                            self.number(v, 5);
+                        }
+                        self.point(cursor);
+                        let _ = writeln!(self.text, "cm /G{id} Do");
+                        self.op("Q");
+                    }
+                    cursor += t.dir * (*advance * t.size);
+                }
+            }
         }
-        self.point(t.origin + shift);
-        self.text.push_str("Tm <");
-        for b in &t.bytes {
-            let _ = write!(self.text, "{b:02X}");
-        }
-        self.op("> Tj ET");
     }
 
     /// 외곽 도면틀과 우하단 표제란.
-    fn frame(&mut self, page: Vec2, title: &str, scale: f64, layers: usize, entities: usize, missing: &mut usize) {
+    #[allow(clippy::too_many_arguments)]
+    fn frame(
+        &mut self,
+        page: Vec2,
+        title: &str,
+        scale: f64,
+        layers: usize,
+        entities: usize,
+        bank: &mut GlyphBank,
+        missing: &mut usize,
+    ) {
         let (min, max) = (Vec2::splat(MARGIN), page - Vec2::splat(MARGIN));
         let corner = Vec2::new(max.x - TITLE.x, min.y);
         let (middle, top) = (corner.y + TITLE.y * 0.5, corner.y + TITLE.y);
@@ -584,59 +771,70 @@ impl Content {
         }
 
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-        let name = encode(if title.is_empty() { "Untitled" } else { &title }, missing);
         let (large, small) = (10.0 / PT, 8.0 / PT);
-        let name = ellipsize(name, (TITLE_NAME - 2.0 * TITLE_PADDING) / large);
+        let name = bank.ellipsize(
+            if title.is_empty() { "Untitled" } else { &title },
+            (TITLE_NAME - 2.0 * TITLE_PADDING) / large,
+            missing,
+        );
         self.cell(Vec2::new(corner.x, middle), TITLE_NAME, large, name);
-        self.cell(Vec2::new(name_end, middle), TITLE.x - TITLE_NAME, large, b"dodoCAD".to_vec());
-        let scale = format!("1:{}", decimal(scale, 3));
+        let brand = bank.prepare("dodoCAD", missing);
+        self.cell(Vec2::new(name_end, middle), TITLE.x - TITLE_NAME, large, brand);
+        let scale = scale_label(scale);
         for (i, s) in
             [scale, "mm".into(), format!("Layers {layers}"), format!("Entities {entities}")].into_iter().enumerate()
         {
             let at = corner + Vec2::X * TITLE_CELL * i as f64;
-            self.cell(at, TITLE_CELL, small, s.into_bytes());
+            let prepared = bank.prepare(&s, missing);
+            self.cell(at, TITLE_CELL, small, prepared);
         }
         self.op("Q");
     }
 
     /// 좌하단이 `corner`인 표제란 한 칸의 글자. 칸보다 길면 글자를 줄인다.
-    fn cell(&mut self, corner: Vec2, width: f64, size: f64, bytes: Vec<u8>) {
-        let (size, _) = shrink(&bytes, size, width - 2.0 * TITLE_PADDING);
+    fn cell(&mut self, corner: Vec2, width: f64, size: f64, prepared: PreparedText) {
+        let (size, _) = shrink_em(prepared.width_em, size, width - 2.0 * TITLE_PADDING);
         let baseline = (TITLE.y * 0.5 - size * CAP_HEIGHT) * 0.5;
         let origin = corner + Vec2::new(TITLE_PADDING, baseline);
-        self.run(&TextRun { origin, dir: Vec2::X, size, bytes }, Vec2::ZERO);
+        self.run(&TextRun { origin, dir: Vec2::X, size, prepared }, Vec2::ZERO);
     }
 }
 
-/// 글꼴 크기 1 기준 `max` 폭을 넘으면 끝을 `...`으로 줄인다.
-fn ellipsize(mut bytes: Vec<u8>, max: f64) -> Vec<u8> {
-    if text_width(&bytes) <= max {
-        return bytes;
-    }
-    let room = max - text_width(b"...");
-    while text_width(&bytes) > room {
-        bytes.pop();
-    }
-    bytes.extend(b"...");
-    bytes
-}
-
-/// 객체 다섯 개와 상호 참조 표로 이뤄진 한 페이지짜리 파일.
-fn file(page: Vec2, content: &[u8]) -> Vec<u8> {
+/// 페이지 콘텐츠 스트림과 중복 제거된 벡터 글리프 Form XObject들로 이뤄진 한 페이지 PDF.
+fn file(page: Vec2, content: &[u8], glyphs: &[FormGlyph]) -> Vec<u8> {
     let (w, h) = (decimal(page.x * PT, 3), decimal(page.y * PT, 3));
     let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
     stream.extend(content);
     stream.extend(b"\nendstream");
-    let objects = [
+    let resources = if glyphs.is_empty() {
+        "<< /Font << /F1 5 0 R >> >>".to_string()
+    } else {
+        let mut xobjs = String::new();
+        for i in 0..glyphs.len() {
+            let _ = write!(xobjs, "/G{i} {} 0 R ", 6 + i);
+        }
+        format!("<< /Font << /F1 5 0 R >> /XObject << {xobjs}>> >>")
+    };
+    let mut objects = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
-        )
-        .into_bytes(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources {resources} /Contents 4 0 R >>")
+            .into_bytes(),
         stream,
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
     ];
+    for g in glyphs {
+        let body = g.stream.as_bytes();
+        let bbox = g.bbox.map(|v| decimal(v, 4)).join(" ");
+        let mut obj = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [{bbox}] /Resources << >> /Length {} >>\nstream\n",
+            body.len()
+        )
+        .into_bytes();
+        obj.extend(body);
+        obj.extend(b"\nendstream");
+        objects.push(obj);
+    }
     // 두 번째 줄은 전송 프로그램이 이진 파일로 다루게 하는 주석이다.
     let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
@@ -686,10 +884,44 @@ mod tests {
     }
 
     #[test]
+    fn scale_label_covers_both_directions() {
+        for (scale, label) in
+            [(1.0, "1:1"), (3.836, "1:3.836"), (0.5, "2:1"), (120.0 / 277.0, "2.308:1"), (1e9, "1:1000000000")]
+        {
+            assert_eq!(scale_label(scale), label);
+        }
+    }
+
+    #[test]
+    fn drawing_area_depends_on_the_frame() {
+        let page = PdfOrientation::Landscape.page(Vec2::ZERO);
+        assert_eq!(area(page, true), Aabb { min: Vec2::new(18.0, 42.0), max: Vec2::new(279.0, 192.0) });
+        assert_eq!(area(page, false).size(), Vec2::new(277.0, 190.0));
+    }
+
+    /// 선·치수·한글 어느 것이든 흑백이면 한 잉크다.
+    #[test]
+    fn monochrome_pens_are_all_ink() {
+        let doc = crate::sample::bracket();
+        let options = PdfOptions { monochrome: true, ..PdfOptions::default() };
+        let items = collect(&doc, &options).unwrap();
+        assert!(!items.is_empty() && items.iter().all(|(_, pen)| pen.color == INK));
+        let color = collect(&doc, &PdfOptions::default()).unwrap();
+        assert!(color.iter().any(|(_, pen)| pen.color != INK));
+        for ((_, a), (_, b)) in items.iter().zip(&color) {
+            assert!(a.width == b.width && a.line_type == b.line_type, "선폭과 선종류는 그대로다");
+        }
+    }
+
+    #[test]
     fn long_title_is_ellipsized_by_width() {
-        let name = ellipsize(vec![b'W'; 80], 20.0);
-        assert!(name.ends_with(b"...") && text_width(&name) <= 20.0 && text_width(&name) > 18.5);
-        assert_eq!(ellipsize(b"Bracket_01".to_vec(), 20.0), b"Bracket_01");
+        let mut bank = GlyphBank::default();
+        let mut missing = 0;
+        let long = "W".repeat(80);
+        let name = bank.ellipsize(&long, 20.0, &mut missing);
+        assert!(name.width_em <= 20.0 && name.width_em > 18.5);
+        let short = bank.ellipsize("Bracket_01", 20.0, &mut missing);
+        assert!((short.width_em - win_ansi_width(b"Bracket_01")).abs() < 1e-12);
     }
 
     /// 어떤 축척에서도 실제 잉크가 작도 영역을 벗어나지 않는다.
@@ -711,11 +943,17 @@ mod tests {
                 g.validate().unwrap();
                 doc.add_unlogged(layers::OUTLINE, g, false);
             }
-            let items: Vec<_> = doc.entities().map(|e| (e, Pen::of(e, doc.layer(e.layer).unwrap()))).collect();
-            let (page, sheet) = fit(&items).unwrap();
-            let room = area(page).size();
-            assert!(sheet.ink_size().cmple(room + Vec2::splat(1e-6)).all(), "{size}: {}", sheet.ink_size());
-            assert!(sheet.scale >= 1.0);
+            let items: Vec<_> = doc.entities().map(|e| (e, Pen::of(e, doc.layer(e.layer).unwrap(), false))).collect();
+            let mut bank = GlyphBank::default();
+            for orientation in [PdfOrientation::Auto, PdfOrientation::Landscape, PdfOrientation::Portrait] {
+                for show_frame in [true, false] {
+                    let options = PdfOptions { orientation, show_frame, ..PdfOptions::default() };
+                    let (page, sheet) = fit(&items, &options, &mut bank).unwrap();
+                    let room = area(page, show_frame).size();
+                    assert!(sheet.ink_size().cmple(room + Vec2::splat(1e-6)).all(), "{size}: {}", sheet.ink_size());
+                    assert!(sheet.scale >= 1.0);
+                }
+            }
         }
     }
 }

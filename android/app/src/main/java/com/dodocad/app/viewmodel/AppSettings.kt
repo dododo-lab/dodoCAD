@@ -4,6 +4,13 @@ import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import com.dodocad.app.bridge.SnapKind
 
+/** 파일 메뉴의 'PDF로 내보내기'가 쓰는 범위. [id]는 저장소와 네이티브가 함께 쓴다. */
+enum class PdfExportScope(val id: String) { All("all"), Region("region"), Selection("selection") }
+
+enum class PdfOrientation(val id: String) { Auto("auto"), Landscape("landscape"), Portrait("portrait") }
+
+enum class PdfColorMode(val id: String) { Color("color"), Monochrome("monochrome") }
+
 /** 앱 설정. 값은 모두 [AppSettings.Companion]의 선택지 안에 있다. */
 data class AppSettings(
     val gridStepMm: Double = 10.0,
@@ -15,6 +22,10 @@ data class AppSettings(
     val penOnly: Boolean = false,
     val launchMotion: Boolean = true,
     val autosaveEnabled: Boolean = true,
+    val pdfScope: PdfExportScope = PdfExportScope.All,
+    val pdfOrientation: PdfOrientation = PdfOrientation.Auto,
+    val pdfShowFrame: Boolean = true,
+    val pdfColorMode: PdfColorMode = PdfColorMode.Color,
 ) {
     /** 스냅 하나를 켜거나 끈다. 직교와 극좌표는 마지막에 켠 것만 남는다. */
     fun withSnap(kind: SnapKind, enabled: Boolean): AppSettings {
@@ -61,6 +72,12 @@ class AppSettingsStore(private val preferences: SharedPreferences) {
             penOnly = flag(KEY_PEN_ONLY, default.penOnly),
             launchMotion = flag(KEY_LAUNCH_MOTION, default.launchMotion),
             autosaveEnabled = flag(KEY_AUTOSAVE, default.autosaveEnabled),
+            pdfScope = PdfExportScope.entries.firstOrNull { it.id == stored[KEY_PDF_SCOPE] } ?: default.pdfScope,
+            pdfOrientation =
+                PdfOrientation.entries.firstOrNull { it.id == stored[KEY_PDF_ORIENTATION] } ?: default.pdfOrientation,
+            pdfShowFrame = flag(KEY_PDF_SHOW_FRAME, default.pdfShowFrame),
+            pdfColorMode =
+                PdfColorMode.entries.firstOrNull { it.id == stored[KEY_PDF_COLOR_MODE] } ?: default.pdfColorMode,
         )
     }
 
@@ -83,6 +100,10 @@ class AppSettingsStore(private val preferences: SharedPreferences) {
         .putBoolean(KEY_PEN_ONLY, settings.penOnly)
         .putBoolean(KEY_LAUNCH_MOTION, settings.launchMotion)
         .putBoolean(KEY_AUTOSAVE, settings.autosaveEnabled)
+        .putString(KEY_PDF_SCOPE, settings.pdfScope.id)
+        .putString(KEY_PDF_ORIENTATION, settings.pdfOrientation.id)
+        .putBoolean(KEY_PDF_SHOW_FRAME, settings.pdfShowFrame)
+        .putString(KEY_PDF_COLOR_MODE, settings.pdfColorMode.id)
         .commit()
 
     companion object {
@@ -97,5 +118,9 @@ class AppSettingsStore(private val preferences: SharedPreferences) {
         const val KEY_PEN_ONLY = "penOnly"
         const val KEY_LAUNCH_MOTION = "launchMotion"
         const val KEY_AUTOSAVE = "autosaveEnabled"
+        const val KEY_PDF_SCOPE = "pdfScope"
+        const val KEY_PDF_ORIENTATION = "pdfOrientation"
+        const val KEY_PDF_SHOW_FRAME = "pdfShowFrame"
+        const val KEY_PDF_COLOR_MODE = "pdfColorMode"
     }
 }

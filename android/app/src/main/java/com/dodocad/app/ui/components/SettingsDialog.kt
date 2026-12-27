@@ -86,14 +86,23 @@ import com.dodocad.app.ui.theme.KeyShape
 import com.dodocad.app.ui.theme.NumberStyle
 import com.dodocad.app.ui.theme.PanelShape
 import com.dodocad.app.viewmodel.AppSettings
+import com.dodocad.app.viewmodel.PdfColorMode
+import com.dodocad.app.viewmodel.PdfExportScope
+import com.dodocad.app.viewmodel.PdfOrientation
 import kotlinx.coroutines.launch
 
-private enum class Section(@param:StringRes val title: Int, val icon: ImageVector) {
+/** @property tab 좁은 화면의 가로 탭에 쓰는 이름. */
+private enum class Section(
+    @param:StringRes val title: Int,
+    val icon: ImageVector,
+    @param:StringRes val tab: Int = title,
+) {
     Drawing(R.string.settings_drawing, CadIcons.Snap),
     Input(R.string.settings_input, CadIcons.Pen),
     Files(R.string.settings_files, CadIcons.Open),
     Links(R.string.settings_links, CadIcons.Fit),
     About(R.string.settings_about, CadIcons.Settings),
+    Pdf(R.string.settings_pdf, CadIcons.Pdf, tab = R.string.settings_pdf_tab),
 }
 
 private val DividerColor = Color(0xFF40546A)
@@ -103,15 +112,17 @@ private val SectionStyle = TextStyle(fontSize = 18.sp, lineHeight = 26.sp, fontW
 private val ItemStyle = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
 private val HintStyle = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
 
-/** 회전하거나 시스템 설정을 다녀와도 초안을 잃지 않게 한다. */
-private val DraftSaver = listSaver<AppSettings, Any>(
+/** 회전하거나 시스템 설정을 다녀와도 초안을 잃지 않게 한다. 새 값은 뒤에만 붙여 이전 버전의 초안도 읽는다. */
+internal val DraftSaver = listSaver<AppSettings, Any>(
     save = {
         listOf(
             it.gridStepMm, it.snaps.map(SnapKind::id).joinToString(","), it.textHeightMm, it.extrusionHeightMm,
             it.coordinateDecimals, it.haptics, it.penOnly, it.launchMotion, it.autosaveEnabled,
+            it.pdfScope.id, it.pdfOrientation.id, it.pdfShowFrame, it.pdfColorMode.id,
         )
     },
     restore = {
+        val default = AppSettings()
         AppSettings(
             gridStepMm = it[0] as Double,
             snaps = (it[1] as String).split(',').mapNotNull(SnapKind::of).toSet(),
@@ -122,6 +133,11 @@ private val DraftSaver = listSaver<AppSettings, Any>(
             penOnly = it[6] as Boolean,
             launchMotion = it[7] as Boolean,
             autosaveEnabled = it[8] as Boolean,
+            pdfScope = PdfExportScope.entries.firstOrNull { v -> v.id == it.getOrNull(9) } ?: default.pdfScope,
+            pdfOrientation =
+                PdfOrientation.entries.firstOrNull { v -> v.id == it.getOrNull(10) } ?: default.pdfOrientation,
+            pdfShowFrame = it.getOrNull(11) as? Boolean ?: default.pdfShowFrame,
+            pdfColorMode = PdfColorMode.entries.firstOrNull { v -> v.id == it.getOrNull(12) } ?: default.pdfColorMode,
         )
     },
 )
@@ -224,6 +240,7 @@ fun SettingsDialog(
 
                             Section.Links -> LinksSection(onOpenSystemSettings)
                             Section.About -> AboutSection(versionName) { confirmingReset = true }
+                            Section.Pdf -> PdfSection(draft, stacked = sheet, ::edit)
                         }
                     }
                     if (sheet) {
@@ -334,7 +351,7 @@ private fun SectionTabs(current: Section, onSelect: (Section) -> Unit) {
             val view = remember { BringIntoViewRequester() }
             val selected = section == current
             LaunchedEffect(selected) { if (selected) view.bringIntoView() }
-            SectionButton(section, selected, Modifier.bringIntoViewRequester(view)) { onSelect(section) }
+            SectionButton(section, section.tab, selected, Modifier.bringIntoViewRequester(view)) { onSelect(section) }
         }
     }
 }
@@ -351,13 +368,24 @@ private fun SectionList(current: Section, onSelect: (Section) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         for (section in Section.entries) {
-            SectionButton(section, section == current, Modifier.fillMaxWidth()) { onSelect(section) }
+            val view = remember { BringIntoViewRequester() }
+            val selected = section == current
+            LaunchedEffect(selected) { if (selected) view.bringIntoView() }
+            SectionButton(section, section.title, selected, Modifier.fillMaxWidth().bringIntoViewRequester(view)) {
+                onSelect(section)
+            }
         }
     }
 }
 
 @Composable
-private fun SectionButton(section: Section, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun SectionButton(
+    section: Section,
+    @StringRes label: Int,
+    selected: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val content = if (selected) colors.onPrimaryContainer else colors.onSurface
     Row(
@@ -370,7 +398,7 @@ private fun SectionButton(section: Section, selected: Boolean, modifier: Modifie
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(section.icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = content)
-        Text(stringResource(section.title), style = ItemStyle, color = content)
+        Text(stringResource(label), style = ItemStyle, color = content)
     }
 }
 
@@ -491,6 +519,82 @@ private fun AboutSection(versionName: String, onReset: () -> Unit) {
     }
 }
 
+/** @param stacked 참이면 긴 선택지를 세로로 쌓는다. */
+@Composable
+private fun PdfSection(draft: AppSettings, stacked: Boolean, onChange: (AppSettings) -> Unit) {
+    PdfSummary(draft)
+    LabelChoices(R.string.setting_pdf_scope, PdfExportScope.entries, draft.pdfScope, { it.label }, stacked) {
+        onChange(draft.copy(pdfScope = it))
+    }
+    Hint(stringResource(R.string.setting_pdf_scope_hint))
+    LabelChoices(R.string.setting_pdf_orientation, PdfOrientation.entries, draft.pdfOrientation, { it.label }) {
+        onChange(draft.copy(pdfOrientation = it))
+    }
+    Hint(stringResource(R.string.setting_pdf_orientation_hint))
+    SwitchRow(R.string.setting_pdf_frame, R.string.setting_pdf_frame_hint, draft.pdfShowFrame) {
+        onChange(draft.copy(pdfShowFrame = it))
+    }
+    LabelChoices(R.string.setting_pdf_color, PdfColorMode.entries, draft.pdfColorMode, { it.label }) {
+        onChange(draft.copy(pdfColorMode = it))
+    }
+    Hint(stringResource(R.string.setting_pdf_color_hint))
+}
+
+/** 초안대로 내보낸 결과를 한 줄로 요약한다. 좁으면 항목 사이에서만 줄을 바꾼다. */
+@Composable
+private fun PdfSummary(draft: AppSettings) {
+    val orientation = when (draft.pdfOrientation) {
+        PdfOrientation.Auto -> R.string.pdf_summary_auto
+        PdfOrientation.Landscape -> R.string.pdf_summary_landscape
+        PdfOrientation.Portrait -> R.string.pdf_summary_portrait
+    }
+    val items = listOf(
+        draft.pdfScope.label,
+        orientation,
+        if (draft.pdfShowFrame) R.string.pdf_summary_frame else R.string.pdf_summary_no_frame,
+        draft.pdfColorMode.label,
+    )
+    FlowRow(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.primaryContainer, KeyShape)
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        items.forEachIndexed { i, item ->
+            Text(
+                stringResource(item) + if (i < items.lastIndex) " · " else "",
+                style = ItemStyle,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+}
+
+/** 이름이 있는 값 가운데 하나를 고른다. */
+@Composable
+private fun <T> LabelChoices(
+    @StringRes title: Int,
+    values: List<T>,
+    current: T,
+    label: (T) -> Int,
+    stacked: Boolean = false,
+    onSelect: (T) -> Unit,
+) {
+    ChoiceGroup(stringResource(title)) { group ->
+        for (value in values) {
+            val name = stringResource(label(value))
+            Chip(
+                name,
+                "$group, $name",
+                value == current,
+                modifier = if (stacked) Modifier.fillMaxWidth() else Modifier,
+                style = ItemStyle,
+            ) { onSelect(value) }
+        }
+    }
+}
+
 @Composable
 private fun ChoiceGroup(title: String, content: @Composable (title: String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -512,7 +616,15 @@ private fun NumberChoices(@StringRes title: Int, values: List<Double>, current: 
 
 /** 고른 항목은 테두리와 체크로 함께 표시해 색만으로 구분하지 않는다. */
 @Composable
-private fun Chip(label: String, description: String, selected: Boolean, multiple: Boolean = false, onClick: () -> Unit) {
+private fun Chip(
+    label: String,
+    description: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    multiple: Boolean = false,
+    style: TextStyle = if (multiple) ItemStyle else NumberStyle.copy(fontSize = 15.sp),
+    onClick: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val content = if (selected) colors.onPrimaryContainer else colors.onSurface
     val action = if (multiple) {
@@ -521,7 +633,7 @@ private fun Chip(label: String, description: String, selected: Boolean, multiple
         Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
     }
     Row(
-        Modifier
+        modifier
             .choiceFrame(selected, if (selected) colors.primaryContainer else colors.surfaceContainerHigh)
             .then(action)
             .semantics { contentDescription = description }
@@ -532,7 +644,7 @@ private fun Chip(label: String, description: String, selected: Boolean, multiple
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selected) Icon(CadIcons.Check, contentDescription = null, modifier = Modifier.size(16.dp), tint = content)
-        Text(label, style = if (multiple) ItemStyle else NumberStyle.copy(fontSize = 15.sp), color = content)
+        Text(label, style = style, color = content)
     }
 }
 

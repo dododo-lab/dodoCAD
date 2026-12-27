@@ -85,6 +85,7 @@ object CadKeyboardShortcuts {
     fun allowed(shortcut: CadShortcut, state: CadUiState): Boolean {
         val hud = state.hud
         if (state.failed || state.opening || state.placingText || hud.textPrompt != null) return false
+        if (hud.capturingPdf) return shortcut == CadShortcut.Back || shortcut == CadShortcut.Fit
         return when (shortcut) {
             CadShortcut.Undo -> hud.canUndo
             CadShortcut.Redo -> hud.canRedo

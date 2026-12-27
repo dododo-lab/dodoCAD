@@ -1,10 +1,15 @@
 package com.dodocad.app
 
 import android.content.SharedPreferences
+import androidx.compose.runtime.saveable.SaverScope
 import com.dodocad.app.bridge.SnapKind
+import com.dodocad.app.ui.components.DraftSaver
 import com.dodocad.app.ui.components.mm
 import com.dodocad.app.viewmodel.AppSettings
 import com.dodocad.app.viewmodel.AppSettingsStore
+import com.dodocad.app.viewmodel.PdfColorMode
+import com.dodocad.app.viewmodel.PdfExportScope
+import com.dodocad.app.viewmodel.PdfOrientation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -21,6 +26,10 @@ class AppSettingsTest {
         penOnly = true,
         launchMotion = false,
         autosaveEnabled = false,
+        pdfScope = PdfExportScope.Selection,
+        pdfOrientation = PdfOrientation.Portrait,
+        pdfShowFrame = false,
+        pdfColorMode = PdfColorMode.Monochrome,
     )
 
     private fun load(vararg stored: Pair<String, Any>) = AppSettingsStore(FakePreferences(stored.toMap())).load()
@@ -36,6 +45,69 @@ class AppSettingsTest {
             s.snaps.map(SnapKind::id).toSet(),
         )
         assertTrue(s.haptics && !s.penOnly && s.launchMotion && s.autosaveEnabled)
+        assertEquals(listOf("all", "auto", "color"), listOf(s.pdfScope.id, s.pdfOrientation.id, s.pdfColorMode.id))
+        assertTrue(s.pdfShowFrame)
+    }
+
+    /** PDF 항목이 없던 저장소는 다른 값을 지킨 채 PDF 기본값으로 읽는다. */
+    @Test
+    fun storageWithoutPdfKeysKeepsItsValues() {
+        val pdf = AppSettings()
+        val old = changed.copy(
+            pdfScope = pdf.pdfScope,
+            pdfOrientation = pdf.pdfOrientation,
+            pdfShowFrame = pdf.pdfShowFrame,
+            pdfColorMode = pdf.pdfColorMode,
+        )
+        val preferences = FakePreferences(emptyMap())
+        AppSettingsStore(preferences).save(changed)
+        val stored = preferences.all.filterKeys { !it.startsWith("pdf") }.mapValues { it.value!! }
+        assertEquals(4, preferences.all.size - stored.size)
+        assertEquals(old, AppSettingsStore(FakePreferences(stored)).load())
+    }
+
+    @Test
+    fun invalidPdfItemsFallBackOneByOne() {
+        assertEquals(
+            AppSettings(pdfOrientation = PdfOrientation.Landscape, pdfColorMode = PdfColorMode.Monochrome),
+            load("pdfScope" to "page", "pdfOrientation" to "landscape", "pdfShowFrame" to "no", "pdfColorMode" to "monochrome"),
+        )
+        assertEquals(
+            AppSettings(pdfScope = PdfExportScope.Region, pdfShowFrame = false),
+            load("pdfScope" to "region", "pdfOrientation" to 1, "pdfShowFrame" to false, "pdfColorMode" to "Color"),
+        )
+    }
+
+    @Test
+    fun everyPdfChoiceRoundTrips() {
+        val store = AppSettingsStore(FakePreferences(emptyMap()))
+        for (scope in PdfExportScope.entries) for (orientation in PdfOrientation.entries) for (color in PdfColorMode.entries) {
+            for (frame in listOf(true, false)) {
+                val s = AppSettings(
+                    pdfScope = scope, pdfOrientation = orientation, pdfShowFrame = frame, pdfColorMode = color,
+                )
+                assertTrue(store.save(s))
+                assertEquals(s, store.load())
+            }
+        }
+    }
+
+    /** 초안은 적용하기 전까지 저장소를 바꾸지 않고, 회전해도 남으며, 이전 형식의 배열도 읽는다. */
+    @Test
+    fun draftSurvivesRecreationAndResetNeedsApply() {
+        val store = AppSettingsStore(FakePreferences(emptyMap()))
+        store.save(changed)
+        val saved = with(DraftSaver) { SaverScope { true }.save(changed) } as List<*>
+        assertEquals(changed, DraftSaver.restore(saved))
+        val old = checkNotNull(DraftSaver.restore(saved.take(9)))
+        assertEquals(PdfExportScope.All, old.pdfScope)
+        assertTrue(old.pdfShowFrame)
+        assertEquals(changed.gridStepMm, old.gridStepMm, 0.0)
+        // 초기화한 초안을 버리면 저장된 값이 그대로고, 적용하면 기본값이 된다.
+        val reset = AppSettings()
+        assertEquals(changed, store.load())
+        assertTrue(store.save(reset))
+        assertEquals(reset, store.load())
     }
 
     /** v0.4가 남긴 두 값은 그대로 이어받는다. */

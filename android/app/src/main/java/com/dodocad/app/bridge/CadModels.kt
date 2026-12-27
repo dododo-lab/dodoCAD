@@ -29,6 +29,9 @@ enum class CadTool(val id: String) {
     Extrude("extrude"),
     Orbit("orbit"),
     Fit("fit"),
+
+    /** PDF 영역 지정. 파일 메뉴에서만 들어가며 도구 막대에는 없다. */
+    PdfArea("pdfArea"),
     ;
 
     companion object {
@@ -81,6 +84,19 @@ data class CadLoupe(val xPx: Float, val yPx: Float, val radiusPx: Float)
 /** 문자를 놓을 자리(월드 mm). 있으면 문자 입력창을 연다. */
 data class CadTextPrompt(val x: Double, val y: Double, val defaultHeightMm: Double)
 
+/** 확정한 PDF 영역(월드 mm). */
+data class PdfRegion(
+    val minX: Double,
+    val minY: Double,
+    val maxX: Double,
+    val maxY: Double,
+    val widthMm: Double,
+    val heightMm: Double,
+)
+
+/** 끄는 중인 PDF 영역의 크기. 확정 전이므로 저장에 쓰지 않는다. */
+data class PdfDraftSize(val widthMm: Double, val heightMm: Double)
+
 data class CadHaptic(val id: Long, val kind: String)
 
 data class CadError(val code: String, val message: String, val field: String?, val id: Long = 0)
@@ -107,7 +123,12 @@ data class HudState(
     val measure: String? = null,
     val loupe: CadLoupe? = null,
     val warnings: List<String> = emptyList(),
+    val pdfRegion: PdfRegion? = null,
+    val pdfDraftSize: PdfDraftSize? = null,
 ) {
+    /** PDF 영역을 지정하는 중이라 편집을 잠그는 상태. */
+    val capturingPdf: Boolean get() = tool == CadTool.PdfArea
+
     /** 기준점을 정해 배율 값을 받을 수 있는 상태. */
     val awaitingScale: Boolean get() = tool == CadTool.Scale && pending
 
@@ -213,6 +234,16 @@ object CadJson {
                 measure = data.objectOrNull("measure")?.getString("text"),
                 loupe = data.objectOrNull("loupe")?.run { CadLoupe(px("xPx"), px("yPx"), px("radiusPx")) },
                 warnings = response.warnings,
+                // v1.3까지의 응답에는 아래 두 키가 없다.
+                pdfRegion = data.objectOrNull("pdfRegion")?.run {
+                    PdfRegion(
+                        getDouble("minX"), getDouble("minY"), getDouble("maxX"), getDouble("maxY"),
+                        getDouble("widthMm"), getDouble("heightMm"),
+                    )
+                },
+                pdfDraftSize = data.objectOrNull("pdfDraftSize")?.run {
+                    PdfDraftSize(getDouble("widthMm"), getDouble("heightMm"))
+                },
             )
         } catch (_: JSONException) {
             null

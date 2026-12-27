@@ -284,7 +284,7 @@ fn dwg_import_survives_surface_lifecycle() {
     };
     let first = import(&data);
     assert_eq!((first["ok"].as_bool(), first["data"]["changed"].as_bool()), (Some(true), Some(true)));
-    assert_eq!(first["warnings"].as_array().unwrap().len(), 1);
+    assert!(first["warnings"].as_array().unwrap().is_empty(), "표본 DWG는 경고 없이 열린다: {}", first["warnings"]);
     let mut revision = f.sync()["data"]["docRevision"].clone();
     for generation in 1..=5 {
         f.open(generation);

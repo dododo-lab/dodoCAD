@@ -53,6 +53,55 @@ fn unicode(rest: &str) -> Option<char> {
     char::from_u32(u32::from_str_radix(hex, 16).ok()?)
 }
 
+/// `%%c` 같은 제어 코드와 `\U+XXXX` / `\M+nXXXX`를 글자로 바꾼다.
+pub(crate) fn plain_line(raw: &str) -> String {
+    let decoded = decode_mif_escapes(raw);
+    let mut out = String::new();
+    let mut rest = decoded.as_str();
+    while let Some(i) = rest.find("%%") {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 2..];
+        let Some(code) = rest.chars().next() else {
+            out.push_str("%%");
+            break;
+        };
+        match code.to_ascii_lowercase() {
+            'c' => out.push('Ø'),
+            'd' => out.push('°'),
+            'p' => out.push('±'),
+            '%' => out.push('%'),
+            // 밑줄·윗줄·취소선은 서식이다.
+            'u' | 'o' | 'k' => {}
+            _ => {
+                out.push_str("%%");
+                continue;
+            }
+        }
+        rest = &rest[code.len_utf8()..];
+    }
+    out.push_str(rest);
+    let mut pos = 0;
+    while pos + 7 <= out.len() {
+        let slice = &out[pos..];
+        let Some(rel) = slice.find('\\') else { break };
+        let at = pos + rel;
+        let is_unicode = out.get(at..at + 3).is_some_and(|p| p.eq_ignore_ascii_case("\\U+"));
+        if is_unicode
+            && let Some(c) =
+                out.get(at + 3..at + 7).and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32)
+        {
+            let mut buf = [0; 4];
+            let ch = c.encode_utf8(&mut buf);
+            out.replace_range(at..at + 7, ch);
+            pos = at + ch.len();
+        } else {
+            let next = out[at..].chars().next().map_or(1, char::len_utf8);
+            pos = at + next;
+        }
+    }
+    out
+}
+
 /// 구버전 AutoCAD의 MIF 이스케이프(`\M+nXXXX`)를 UTF-8 문자열로 푼다.
 /// AutoCAD 표준: 1=Shift_JIS(932), 2=Big5(950), 3=Wansung/CP949(949), 4=Johab(1361), 5=GBK(936).
 pub(crate) fn decode_mif_escapes(raw: &str) -> String {

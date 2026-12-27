@@ -109,7 +109,10 @@ fn dxf_units_warnings_and_mirrored_normals() {
     assert_eq!(g.len(), 2);
     assert_eq!(warnings.len(), 3, "{warnings:?}");
     assert!(warnings[0].contains("RAY 1개"));
-    assert!(dxf_io::import(&dxf(body, 0), "").unwrap().1[0].contains("단위 정보가 없어"));
+    assert!(
+        !dxf_io::import(&dxf(body, 0), "").unwrap().1.iter().any(|w| w.contains("단위")),
+        "Unitless(0)는 경고 없이 mm로 읽는다"
+    );
 }
 
 /// 여러 줄 문자와 그리드 간격은 문서 형식에 그대로 남고, 간격이 없는 이전 문서는 기본값으로 읽는다.

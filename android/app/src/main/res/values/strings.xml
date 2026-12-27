@@ -12,7 +12,8 @@
     <string name="file_save">저장</string>
     <string name="file_import">DWG / DXF 가져오기</string>
     <string name="file_export_dxf">DXF 내보내기</string>
-    <string name="file_export_pdf">PDF 내보내기</string>
+    <string name="file_export_pdf">PDF로 내보내기</string>
+    <string name="file_export_pdf_area">선택 영역 PDF 내보내기</string>
     <string name="file_export_stl">STL 내보내기 (mm)</string>
     <string name="setting_haptics">햅틱 피드백</string>
     <string name="setting_pen_only">펜으로만 그리기</string>
@@ -79,6 +80,17 @@
     <string name="tool_extrude">돌출</string>
     <string name="tool_orbit">오빗</string>
     <string name="tool_fit">맞춤</string>
+    <string name="tool_pdf_area">PDF 영역 지정</string>
+
+    <string name="pdf_area_first">PDF로 내보낼 영역을 드래그하거나 두 모서리를 탭하세요</string>
+    <string name="pdf_area_second">반대쪽 모서리를 탭하세요</string>
+    <string name="pdf_area_size">선택 영역 %1$s × %2$s mm</string>
+    <string name="pdf_area_save">PDF 저장</string>
+    <string name="pdf_area_retry">다시 지정</string>
+    <string name="pdf_area_missing">PDF로 내보낼 영역을 먼저 지정하세요</string>
+    <string name="pdf_selection_empty">내보낼 객체를 먼저 선택하세요</string>
+    <string name="pdf_save_failed">PDF를 저장하지 못했습니다. 저장 위치를 확인하세요</string>
+    <string name="pdf_request_stale">도면이나 선택이 바뀌어 PDF 저장을 멈췄습니다. 다시 내보내세요</string>
 
     <string name="snap_endpoint">끝점</string>
     <string name="snap_midpoint">중간점</string>
@@ -150,6 +162,8 @@
     <string name="settings_files">파일 및 저장</string>
     <string name="settings_links">안드로이드 기본 앱 연결</string>
     <string name="settings_about">초기화 및 정보</string>
+    <string name="settings_pdf">PDF 내보내기</string>
+    <string name="settings_pdf_tab">PDF</string>
     <string name="settings_drawing_hint">그리드·스냅·돌출은 새 도면부터 적용됩니다.</string>
     <string name="setting_grid">기본 그리드 간격 (mm)</string>
     <string name="setting_snaps">기본 스냅 프리셋 · 복수 선택</string>
@@ -163,6 +177,27 @@
     <string name="setting_launch_motion_hint">외부 파일을 열거나 모션 줄이기를 사용하면 생략합니다.</string>
     <string name="setting_autosave">백그라운드 자동 저장</string>
     <string name="setting_autosave_hint">앱을 벗어날 때 복구 사본을 저장합니다. 원본은 변경되지 않습니다.</string>
+    <string name="setting_pdf_scope">기본 출력 범위</string>
+    <string name="setting_pdf_scope_hint">파일 메뉴의 ‘PDF로 내보내기’에 적용됩니다.</string>
+    <string name="pdf_scope_all">전체 도면</string>
+    <string name="pdf_scope_region">선택 영역 지정</string>
+    <string name="pdf_scope_selection">선택한 객체</string>
+    <string name="setting_pdf_orientation">용지 방향</string>
+    <string name="setting_pdf_orientation_hint">자동으로 설정하면 출력 범위에 따라 A4 방향을 정합니다.</string>
+    <string name="pdf_orientation_auto">자동</string>
+    <string name="pdf_orientation_landscape">가로 (A4)</string>
+    <string name="pdf_orientation_portrait">세로 (A4)</string>
+    <string name="setting_pdf_frame">도면틀 및 표제란 포함</string>
+    <string name="setting_pdf_frame_hint">끄면 표제란 없이 사방에 10 mm 여백을 둡니다.</string>
+    <string name="setting_pdf_color">인쇄 색상</string>
+    <string name="setting_pdf_color_hint">컬러는 흰 종이에 맞춰 색을 보정하고, 흑백은 모든 선과 문자를 한 색으로 인쇄합니다.</string>
+    <string name="pdf_color_color">컬러 (백지 보정)</string>
+    <string name="pdf_color_monochrome">흑백 (단색)</string>
+    <string name="pdf_summary_auto">A4 자동</string>
+    <string name="pdf_summary_landscape">A4 가로</string>
+    <string name="pdf_summary_portrait">A4 세로</string>
+    <string name="pdf_summary_frame">도면틀 포함</string>
+    <string name="pdf_summary_no_frame">도면틀 제외</string>
     <string name="links_intro">파일 관리자의 연결 프로그램에서 dodoCAD를 선택하세요.</string>
     <string name="links_open">안드로이드 기본 앱 설정 열기</string>
     <string name="links_guide">앱 정보 → 기본으로 열기를 확인하세요. 파일을 열 때 dodoCAD → 항상을 선택할 수 있습니다.</string>
@@ -171,7 +206,7 @@
     <string name="about_open">열기 · DWG (R12~R2018+), DXF, dodoCAD JSON</string>
     <string name="about_save">저장 · dodoCAD JSON</string>
     <string name="about_export">내보내기 · DXF, PDF, STL</string>
-    <string name="settings_reset">기본값으로 재설정</string>
+    <string name="settings_reset">설정 초기화</string>
     <string name="settings_reset_title">기본값으로 재설정할까요?</string>
     <string name="settings_reset_message">설정 초안만 초기화합니다. 적용을 누르면 저장됩니다. 현재 도면은 유지됩니다.</string>
     <string name="settings_reset_confirm">재설정</string>
