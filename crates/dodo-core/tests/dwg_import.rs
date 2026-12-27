@@ -618,3 +618,117 @@ fn external_samples() {
         }
     }
 }
+
+#[test]
+fn text_alignment_and_mif_korean_escapes() {
+    let mut center = Text::with_value("CENTER", point(0.0, 0.0)).with_height(2.0);
+    center.horizontal_alignment = TextHorizontalAlignment::Center;
+    center.vertical_alignment = TextVerticalAlignment::Baseline;
+    center.alignment_point = Some(point(100.0, 50.0));
+    let mut right = Text::with_value("RIGHT", point(0.0, 0.0)).with_height(2.0);
+    right.horizontal_alignment = TextHorizontalAlignment::Right;
+    right.vertical_alignment = TextVerticalAlignment::Baseline;
+    right.alignment_point = Some(point(100.0, 40.0));
+    let mut aligned = Text::with_value("FIT", point(10.0, 10.0)).with_height(5.0);
+    aligned.horizontal_alignment = TextHorizontalAlignment::Aligned;
+    aligned.alignment_point = Some(point(20.0, 10.0));
+    let mif = Text::with_value(r"\M+3B0A1\M+3B3AA \u+0041", point(0.0, 0.0)).with_height(2.0);
+    let (doc, _) = open(&with([
+        EntityType::Text(center),
+        EntityType::Text(right),
+        EntityType::Text(aligned),
+        EntityType::Text(mif),
+    ]));
+    let g = geometries(&doc);
+    let Geometry::Text { position: cpos, .. } = g[0] else { panic!() };
+    assert!(cpos.x < 100.0 && (cpos.y - 50.0).abs() < 1e-6, "center shifted left: {cpos:?}");
+    let Geometry::Text { position: rpos, .. } = g[1] else { panic!() };
+    assert!(rpos.x < cpos.x && (rpos.y - 40.0).abs() < 1e-6, "right shifted left of anchor: {rpos:?}");
+    let Geometry::Text { position: apos, height, .. } = g[2] else { panic!() };
+    assert!(near(*apos, 10.0, 10.0) && *height > 0.0, "aligned keeps anchor");
+    let Geometry::Text { content, .. } = g[3] else { panic!() };
+    assert_eq!(content, "가나 A");
+}
+
+#[test]
+fn extended_linetypes_and_dark_truecolor_visibility() {
+    let mut source = drawing(DxfVersion::AC1032);
+    for name in ["PHANTOM", "CENTER2", "HIDDEN2", "ACAD_ISO02W100"] {
+        let mut lt = acadrust::tables::LineType::new(name);
+        lt.description = name.into();
+        let _ = source.line_types.add(lt);
+    }
+    add_layer(&mut source, "환상선", Color::Index(2), "PHANTOM").unwrap();
+    add_layer(&mut source, "중심2", Color::Index(1), "CENTER2").unwrap();
+    add_layer(&mut source, "숨은2", Color::Index(3), "HIDDEN2").unwrap();
+    add_layer(&mut source, "ISO숨은", Color::Index(4), "ACAD_ISO02W100").unwrap();
+    let dark = Color::Rgb { r: 0, g: 0, b: 0 };
+    let mut l_dark = Line::from_coords(0.0, 0.0, 0.0, 5.0, 0.0, 0.0);
+    l_dark.common.color = dark;
+    for (i, lname) in ["환상선", "중심2", "숨은2", "ISO숨은"].iter().enumerate() {
+        let mut l = Line::from_coords(0.0, i as f64 + 1.0, 0.0, 10.0, i as f64 + 1.0, 0.0);
+        l.common = on(lname);
+        source.add_entity(EntityType::Line(l)).unwrap();
+    }
+    source.add_entity(EntityType::Line(l_dark)).unwrap();
+    let (doc, warnings) = open(&source);
+    assert!(!has(&warnings, "지원하지 않는 선종"), "{warnings:?}");
+    let lt_of = |name: &str| doc.layers().iter().find(|l| l.name == name).unwrap().line_type;
+    assert_eq!(lt_of("환상선"), LineType::Center);
+    assert_eq!(lt_of("중심2"), LineType::Center);
+    assert_eq!(lt_of("숨은2"), LineType::Hidden);
+    assert_eq!(lt_of("ISO숨은"), LineType::Hidden);
+    let dark_layer = layer_of(&doc, |g| matches!(g, Geometry::Line { a, .. } if a.y.abs() < 1e-9));
+    assert!(
+        dark_layer.color[0] > 100 && dark_layer.color[1] > 100,
+        "검정 TrueColor가 밝게 보정됨: {:?}",
+        dark_layer.color
+    );
+}
+
+#[test]
+fn table_multileader_mline_and_case_insensitive_block() {
+    let mut source = drawing(DxfVersion::AC1032);
+    // 1. MLine
+    let mut mline = MLine::new();
+    mline.vertices = vec![
+        MLineVertex::new(point(0.0, 0.0)),
+        MLineVertex::new(point(10.0, 0.0)),
+        MLineVertex::new(point(10.0, 10.0)),
+    ];
+    source.add_entity(EntityType::MLine(mline)).unwrap();
+    // 2. MultiLeader
+    let mut ml = MultiLeader::new();
+    let mut root = LeaderRoot::new(0);
+    root.connection_point = point(10.0, 10.0);
+    root.direction = Vector3::new(1.0, 0.0, 0.0);
+    root.landing_distance = 5.0;
+    let mut ll = LeaderLine::new(0);
+    ll.points = vec![point(0.0, 0.0), point(10.0, 10.0)];
+    root.lines.push(ll);
+    ml.context.leader_roots.push(root);
+    ml.context.has_text_contents = true;
+    ml.context.text_string = r"{\fMalgun Gothic;주석}".into();
+    ml.context.text_location = point(16.0, 10.0);
+    ml.context.text_height = 3.0;
+    source.add_entity(EntityType::MultiLeader(Box::new(ml))).unwrap();
+    // 3. Table without cached block (fallback grid + cell text)
+    let mut tb = Table::new(point(30.0, 20.0), 2, 2);
+    tb.columns[0].width = 10.0;
+    tb.columns[1].width = 20.0;
+    tb.rows[0].height = 5.0;
+    tb.rows[1].height = 5.0;
+    tb.rows[0].cells[0].contents.push(CellContent::text("NO"));
+    tb.rows[0].cells[1].contents.push(CellContent::text("품명"));
+    source.add_entity(EntityType::Table(Box::new(tb))).unwrap();
+    // 4. Case-insensitive block lookup
+    add_block(&mut source, "MyBlock", point(0.0, 0.0), [line(0.0, 0.0, 4.0, 0.0)]).unwrap();
+    source.add_entity(EntityType::Insert(insert("myblock", 50.0, 0.0))).unwrap();
+
+    let (doc, warnings) = open(&source);
+    assert!(!has(&warnings, "지원하지 않는 객체"), "{warnings:?}");
+    let g = geometries(&doc);
+    assert!(g.iter().any(|x| matches!(x, Geometry::Text { content, .. } if content == "주석")));
+    assert!(g.iter().any(|x| matches!(x, Geometry::Text { content, .. } if content == "품명")));
+    assert!(g.iter().any(|x| matches!(x, Geometry::Line { a, b } if near(*a, 50.0, 0.0) && near(*b, 54.0, 0.0))));
+}

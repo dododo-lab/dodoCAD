@@ -8,9 +8,12 @@ pub const ATLAS_SIZE: u32 = 1024;
 const MAX_RASTER_PX: f32 = 96.0;
 
 /// Android와 macOS의 한글 지원 글꼴 후보(경로, 컬렉션 번호).
-const SYSTEM_FONTS: [(&str, u32); 5] = [
+const SYSTEM_FONTS: [(&str, u32); 8] = [
     ("/system/fonts/NotoSansCJK-Regular.ttc", 1),
+    ("/system/fonts/NotoSansCJK-Regular.ttc", 0),
     ("/system/fonts/NotoSansKR-Regular.otf", 0),
+    ("/system/fonts/NotoSansKR-Regular.ttf", 0),
+    ("/system/fonts/SEC-Korean.ttf", 0),
     ("/system/fonts/DroidSansFallback.ttf", 0),
     ("/system/fonts/Roboto-Regular.ttf", 0),
     ("/System/Library/Fonts/AppleSDGothicNeo.ttc", 0),

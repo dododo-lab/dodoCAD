@@ -775,7 +775,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
             null
         }
         return name?.let(::drawingName)
-            ?: uri.lastPathSegment?.substringAfterLast('/')?.let(::drawingName)
+            ?: uri.lastPathSegment?.let(Uri::decode)?.substringAfterLast('/')?.let(::drawingName)
             ?: text(R.string.untitled)
     }
 

@@ -252,8 +252,27 @@ struct Importer<'a> {
 /// 선종 이름을 커널의 세 종류로 묶는다. 실선이 아닌데 실선으로 바뀌면 두 번째 값이 참이다.
 fn line_type(name: &str) -> (LineType, bool) {
     match name.to_uppercase().as_str() {
-        t if t.starts_with("CENTER") => (LineType::Center, false),
-        t if t.starts_with("HIDDEN") || t.starts_with("DASHED") => (LineType::Hidden, false),
+        t if t.starts_with("CENTER")
+            || t.starts_with("PHANTOM")
+            || t.starts_with("BORDER")
+            || t.starts_with("DIVIDE")
+            || t.starts_with("DASHDOT")
+            || t.starts_with("ACAD_ISO04")
+            || t.starts_with("ACAD_ISO08")
+            || t.starts_with("ACAD_ISO10")
+            || t.starts_with("ACAD_ISO12") =>
+        {
+            (LineType::Center, false)
+        }
+        t if t.starts_with("HIDDEN")
+            || t.starts_with("DASHED")
+            || t.starts_with("DOT")
+            || t.starts_with("ACAD_ISO02")
+            || t.starts_with("ACAD_ISO03")
+            || t.starts_with("ACAD_ISO07") =>
+        {
+            (LineType::Hidden, false)
+        }
         "" | "CONTINUOUS" | "BYLAYER" | "BYBLOCK" => (LineType::Continuous, false),
         _ => (LineType::Continuous, true),
     }
@@ -267,12 +286,30 @@ fn line_type_label(t: LineType) -> &'static str {
     }
 }
 
+/// 어두운 CAD 배경(`#0F141B`)에서 보이지 않는 순검정(`#000000`)을 밝은 회백색으로 보정한다.
+fn ensure_visible(rgb: [u8; 3]) -> [u8; 3] {
+    if rgb == [0, 0, 0] { [220, 232, 246] } else { rgb }
+}
+
 fn color(c: Color) -> Option<[u8; 3]> {
     match c {
-        Color::Rgb { r, g, b } => Some([r, g, b]),
+        Color::Rgb { r, g, b } => Some(ensure_visible([r, g, b])),
         Color::Index(i) => Some(aci_rgb(i)),
         Color::ByLayer | Color::ByBlock | Color::None => None,
     }
+}
+
+/// 블록 레코드를 찾는다. 정확 일치가 없으면 대소문자를 무시해 다시 찾는다.
+pub(super) fn find_block<'a>(doc: &'a CadDocument, name: &str) -> Option<&'a BlockRecord> {
+    if name.is_empty() {
+        return None;
+    }
+    doc.block_records.get(name).or_else(|| doc.block_records.iter().find(|b| b.name.eq_ignore_ascii_case(name)))
+}
+
+/// 핸들로 블록 레코드를 찾는다.
+pub(super) fn find_block_by_handle(doc: &CadDocument, handle: acadrust::Handle) -> Option<&BlockRecord> {
+    doc.block_records.iter().find(|b| b.handle == handle)
 }
 
 impl<'a> Importer<'a> {

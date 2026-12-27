@@ -249,6 +249,21 @@ impl DrawList {
 
     /// `origin`은 기준선 왼쪽 끝, `dir`은 글자 진행 방향(단위 벡터)이다.
     pub fn text(&mut self, atlas: &mut FontAtlas, text: &str, origin: Vec2, dir: Vec2, size: f64, color: Rgba) {
+        self.text_scaled(atlas, text, origin, dir, size, 1.0, color);
+    }
+
+    /// 수평 폭 배율(`x_scale`)을 적용해 문자를 그린다. AutoCAD 도면 표/표제란 자폭과 맞추는 데 쓴다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_scaled(
+        &mut self,
+        atlas: &mut FontAtlas,
+        text: &str,
+        origin: Vec2,
+        dir: Vec2,
+        size: f64,
+        x_scale: f64,
+        color: Rgba,
+    ) {
         let down = normal(dir);
         let mut out = vec![];
         atlas.layout(text, size as f32, |q| {
@@ -256,7 +271,7 @@ impl DrawList {
                 let px = [q.min[0], q.max[0]][x];
                 let py = [q.min[1], q.max[1]][y];
                 TriVertex {
-                    pos: f(origin + dir * f64::from(px) + down * f64::from(py)),
+                    pos: f(origin + dir * (f64::from(px) * x_scale) + down * f64::from(py)),
                     uv: [[q.uv_min[0], q.uv_max[0]][x], [q.uv_min[1], q.uv_max[1]][y]],
                     color,
                 }

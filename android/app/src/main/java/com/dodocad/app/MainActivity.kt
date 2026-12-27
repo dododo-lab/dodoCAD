@@ -81,6 +81,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dodocad.app.bridge.CadTool
@@ -147,10 +148,17 @@ class MainActivity : ComponentActivity() {
         openExternal(file)
     }
 
-    /** 다른 앱이 열어 달라고 넘긴 파일. 지원하지 않는 요청은 `null`. */
-    private fun fileToOpen(intent: Intent): Uri? = intent.data?.takeIf {
-        intent.action == Intent.ACTION_VIEW &&
-            (it.scheme == ContentResolver.SCHEME_CONTENT || it.scheme == ContentResolver.SCHEME_FILE)
+    /** 다른 앱이 열어 달라고 넘긴 파일(`ACTION_VIEW` 또는 `ACTION_SEND`). 지원하지 않는 요청은 `null`. */
+    private fun fileToOpen(intent: Intent): Uri? {
+        val uri = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            else -> null
+        }
+        return uri?.takeIf {
+            it.scheme == ContentResolver.SCHEME_CONTENT || it.scheme == ContentResolver.SCHEME_FILE
+        }
     }
 
     /** 요청을 뷰모델에 넘기고, 화면을 다시 만들어도 되풀이하지 않도록 Intent에서 지운다. */

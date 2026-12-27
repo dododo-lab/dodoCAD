@@ -71,6 +71,8 @@ const DIM_TEXT: f64 = 13.0;
 const GHOST_ALPHA: f32 = 0.58;
 /// 글자 대문자 높이 / em 비율. 세로 가운데 맞춤에 쓴다.
 const CAP_HEIGHT: f64 = 0.72;
+/// 내장 고정폭 글꼴을 AutoCAD 도면 표/표제란 자폭에 맞추기 위한 수평 폭 배율.
+const CAD_TEXT_X_SCALE: f64 = 0.80;
 
 struct Builder<'a> {
     scene: &'a Scene2D<'a>,
@@ -199,7 +201,15 @@ impl Builder<'_> {
                 // DXF 문자 높이는 대문자 높이이므로 em 크기로 환산한다.
                 let size = px / CAP_HEIGHT;
                 for (i, line) in content.split('\n').enumerate() {
-                    self.list.text(self.atlas, line, origin + down * i as f64, dir, size, color);
+                    self.list.text_scaled(
+                        self.atlas,
+                        line,
+                        origin + down * i as f64,
+                        dir,
+                        size,
+                        CAD_TEXT_X_SCALE,
+                        color,
+                    );
                 }
             }
             _ => self.path(&g.segments(), g.is_closed(), st),

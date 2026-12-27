@@ -2,8 +2,9 @@
 
 /// `\P`는 줄바꿈, `\~`는 비분리 공백, `\{` `\}` `\\`는 글자 그대로다. 글꼴·높이·색 등의 서식과 묶음 괄호는 버린다.
 pub fn plain_text(raw: &str) -> String {
+    let decoded = decode_mif_escapes(raw);
     let mut out = String::new();
-    let mut rest = raw.chars();
+    let mut rest = decoded.chars();
     while let Some(c) = rest.next() {
         match c {
             '{' | '}' | '\r' => {}
@@ -52,9 +53,55 @@ fn unicode(rest: &str) -> Option<char> {
     char::from_u32(u32::from_str_radix(hex, 16).ok()?)
 }
 
+/// 구버전 AutoCAD의 MIF 이스케이프(`\M+nXXXX`)를 UTF-8 문자열로 푼다.
+/// AutoCAD 표준: 1=Shift_JIS(932), 2=Big5(950), 3=Wansung/CP949(949), 4=Johab(1361), 5=GBK(936).
+pub(crate) fn decode_mif_escapes(raw: &str) -> String {
+    if !raw.contains("\\M+") && !raw.contains("\\m+") {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 8 <= bytes.len()
+            && bytes[i] == b'\\'
+            && matches!(bytes[i + 1], b'M' | b'm')
+            && bytes[i + 2] == b'+'
+            && let Some(enc) = match bytes[i + 3] {
+                b'1' => Some(encoding_rs::SHIFT_JIS),
+                b'2' => Some(encoding_rs::BIG5),
+                b'3' => Some(encoding_rs::EUC_KR),
+                b'5' => Some(encoding_rs::GBK),
+                _ => None,
+            }
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 4..i + 8])
+            && let Ok(code) = u16::from_str_radix(hex, 16)
+        {
+            let pair = code.to_be_bytes();
+            let (text, _, _) = enc.decode(&pair);
+            out.push_str(&text);
+            i += 8;
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::plain_text;
+    use super::{decode_mif_escapes, plain_text};
+
+    #[test]
+    fn decodes_mif_korean_escapes() {
+        // AutoCAD MIF 표준: \M+3 = Wansung/CP949 ("가"=0xB0A1, "나"=0xB3AA), \M+5 = GBK ("件"=0xBCFE)
+        assert_eq!(decode_mif_escapes(r"\M+3B0A1\M+3B3AA"), "가나");
+        assert_eq!(decode_mif_escapes(r"\M+5BCFE"), "件");
+        assert_eq!(plain_text(r"배관 \M+3B0A1\P다음"), "배관 가\n다음");
+        assert_eq!(decode_mif_escapes(r"\M+3ZZZZ"), r"\M+3ZZZZ");
+    }
 
     #[test]
     fn strips_formatting_only() {

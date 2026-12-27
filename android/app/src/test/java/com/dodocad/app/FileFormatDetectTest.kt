@@ -46,6 +46,8 @@ class FileFormatDetectTest {
         for ((file, name) in mapOf(
             "평면도.dwg" to "평면도",
             "평면도.DWG" to "평면도",
+            "냉매회로도-KPH833R-1.dwg" to "냉매회로도-KPH833R-1",
+            "전기배선도-실내기_KPH833R (1).dwg" to "전기배선도-실내기_KPH833R (1)",
             "a.b.c.Dxf" to "a.b.c",
             "Bracket_01.dodo.json" to "Bracket_01",
             "Bracket_01.DODO.JSON" to "Bracket_01",
@@ -63,6 +65,7 @@ class FileFormatDetectTest {
     @Test
     fun internalPathsAreRefused() {
         assertTrue(isUserFile("/storage/emulated/0/Download/a.dwg"))
+        assertTrue(isUserFile("/mnt/user/0/primary/Download/냉매회로도-KPH833R-1.dwg"))
         for (path in listOf("/data/user/0/com.dodocad.app/files/autosave.dodo.json", "/data/data/x", "/proc/self/maps", "/storagex/a", "")) {
             assertFalse(path, isUserFile(path))
         }

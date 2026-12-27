@@ -4,6 +4,7 @@ use super::{Importer, MAX_BLOCK_DEPTH, MAX_WORK, Note, Style, Traits, error};
 use crate::dxf_io::curve::{self, Spline};
 use crate::dxf_io::hatch::{Boundary, Edge, Hatch};
 use crate::dxf_io::{attached_text, mtext};
+use crate::entity::text_width;
 use crate::geom::{Seg, cross, left, norm_angle, unit};
 use crate::{DimensionKind, Geometry, PolyVertex, Result, Vec2};
 use acadrust::EntityType;
@@ -44,10 +45,11 @@ fn has_height<'p>(points: impl IntoIterator<Item = &'p Vector3>) -> bool {
     points.into_iter().any(|p| p.z.abs() > FLAT)
 }
 
-/// `%%c` 같은 제어 코드와 `\U+XXXX`를 글자로 바꾼다.
+/// `%%c` 같은 제어 코드와 `\U+XXXX` / `\M+nXXXX`를 글자로 바꾼다.
 fn plain_line(raw: &str) -> String {
+    let decoded = mtext::decode_mif_escapes(raw);
     let mut out = String::new();
-    let mut rest = raw;
+    let mut rest = decoded.as_str();
     while let Some(i) = rest.find("%%") {
         out.push_str(&rest[..i]);
         rest = &rest[i + 2..];
@@ -70,12 +72,87 @@ fn plain_line(raw: &str) -> String {
         rest = &rest[code.len_utf8()..];
     }
     out.push_str(rest);
-    while let Some(i) = out.find("\\U+") {
-        let code = out.get(i + 3..i + 7).and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32);
-        let Some(c) = code else { break };
-        out.replace_range(i..i + 7, c.encode_utf8(&mut [0; 4]));
+    let mut pos = 0;
+    while pos + 7 <= out.len() {
+        let slice = &out[pos..];
+        let Some(rel) = slice.find('\\') else { break };
+        let at = pos + rel;
+        let is_unicode = out.get(at..at + 3).is_some_and(|p| p.eq_ignore_ascii_case("\\U+"));
+        if is_unicode
+            && let Some(c) =
+                out.get(at + 3..at + 7).and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32)
+        {
+            let mut buf = [0; 4];
+            let ch = c.encode_utf8(&mut buf);
+            out.replace_range(at..at + 7, ch);
+            pos = at + ch.len();
+        } else {
+            let next = out[at..].chars().next().map_or(1, char::len_utf8);
+            pos = at + next;
+        }
     }
     out
+}
+
+/// AutoCAD `TEXT`의 정렬 모드(`alignment_point`, 수평·수직 정렬, `width_factor`)를 기준선 좌하단으로 변환한다.
+fn aligned_text_geometry(t: &ac::Text) -> Geometry {
+    let content = plain_line(&t.value);
+    let wf = if t.width_factor.is_finite() && t.width_factor > 0.05 { t.width_factor } else { 1.0 };
+    let ins = xy(&t.insertion_point);
+    let ha = t.horizontal_alignment;
+    let va = t.vertical_alignment;
+    if ha == ac::TextHorizontalAlignment::Left && va == ac::TextVerticalAlignment::Baseline {
+        return Geometry::Text { position: ins, height: t.height, rotation: t.rotation, content };
+    }
+    let align_pt = t.alignment_point.map(|p| xy(&p)).filter(|p| p.is_finite());
+    // 정렬점이 (0, 0)이고 삽입점이 원점이 아닌 구버전/비정상 데이터는 삽입점을 사용한다.
+    let anchor = align_pt.filter(|p| p.length_squared() > 1e-12 || ins.length_squared() <= 1e-12).unwrap_or(ins);
+    let est_w = text_width(&content, t.height) * wf;
+    match ha {
+        ac::TextHorizontalAlignment::Aligned => {
+            let span = anchor - ins;
+            let len = span.length();
+            if len > 1e-6 && est_w > 1e-6 {
+                let height = (t.height * len / est_w).clamp(1e-3, t.height * 4.0);
+                Geometry::Text { position: ins, height, rotation: span.to_angle(), content }
+            } else {
+                Geometry::Text { position: ins, height: t.height, rotation: t.rotation, content }
+            }
+        }
+        ac::TextHorizontalAlignment::Fit => {
+            let span = anchor - ins;
+            let len = span.length();
+            if len > 1e-6 && est_w > len {
+                let height = (t.height * len / est_w).max(1e-3);
+                Geometry::Text { position: ins, height, rotation: span.to_angle(), content }
+            } else if len > 1e-6 {
+                Geometry::Text { position: ins, height: t.height, rotation: span.to_angle(), content }
+            } else {
+                Geometry::Text { position: ins, height: t.height, rotation: t.rotation, content }
+            }
+        }
+        _ => {
+            let col = match ha {
+                ac::TextHorizontalAlignment::Center | ac::TextHorizontalAlignment::Middle => 1.0,
+                ac::TextHorizontalAlignment::Right => 2.0,
+                _ => 0.0,
+            };
+            let row_y = match (ha, va) {
+                (ac::TextHorizontalAlignment::Middle, _) | (_, ac::TextVerticalAlignment::Middle) => -t.height * 0.5,
+                (_, ac::TextVerticalAlignment::Top) => -t.height,
+                // Baseline / Bottom 모두 기준선 근처를 기준으로 삼는다.
+                _ => 0.0,
+            };
+            let u = unit(t.rotation);
+            let x = -est_w * (col * 0.5);
+            Geometry::Text {
+                position: anchor + u * x + left(u) * row_y,
+                height: t.height,
+                rotation: t.rotation,
+                content,
+            }
+        }
+    }
 }
 
 /// 맞춤점을 지나는 C2 3차 스플라인. 끝 접선이 없으면 그 끝의 곡률을 0으로 둔다.
@@ -323,13 +400,9 @@ impl<'a> Importer<'a> {
             }
             EntityType::Spline(c) => self.spline(&s, c, m),
             EntityType::Text(t) => {
-                let g = Geometry::Text {
-                    position: xy(&t.insertion_point),
-                    height: t.height,
-                    rotation: t.rotation,
-                    content: plain_line(&t.value),
-                };
-                self.place_ocs(&s, &g, m, &t.normal, t.insertion_point.z)
+                let g = aligned_text_geometry(t);
+                let z = t.alignment_point.map_or(t.insertion_point.z, |a| t.insertion_point.z.max(a.z));
+                self.place_ocs(&s, &g, m, &t.normal, z)
             }
             EntityType::MText(t) => self.mtext(&s, t, m),
             EntityType::AttributeEntity(a) => self.attribute(&s, a, m),
@@ -370,6 +443,12 @@ impl<'a> Importer<'a> {
                 self.push(&s, curve::transform(&g, m), Traits { curve, flattened, construction: true })
             }
             EntityType::Dimension(d) => self.dimension(&s, d, m),
+            EntityType::Table(tb) => self.table(&s, tb, m),
+            EntityType::MultiLeader(ml) => self.multileader(&s, ml, m),
+            EntityType::MLine(ml) => {
+                let closed = ml.flags.contains(ac::MLineFlags::CLOSED);
+                self.path3d(&s, ml.vertices.iter().map(|v| &v.position), closed, m)
+            }
             EntityType::Insert(i) => self.insert(&s, i, m, parent),
             other => {
                 self.count(Note::Unsupported(other.as_entity().entity_type()));
@@ -453,8 +532,7 @@ impl<'a> Importer<'a> {
     fn dimension(&mut self, s: &Style, d: &'a Dimension, m: &DAffine2) -> Result<()> {
         let base = d.base();
         let doc = self.doc;
-        if let Some(block) = doc.block_records.get(&base.block_name)
-            && !base.block_name.is_empty()
+        if let Some(block) = super::find_block(doc, &base.block_name)
             && block.entity_handles.iter().any(|h| doc.get_entity(*h).is_some())
         {
             if self.enter(block) {
@@ -484,6 +562,133 @@ impl<'a> Importer<'a> {
         self.push(s, Geometry::Dimension { dimension: r.kind, text }, construction)
     }
 
+    /// `ACAD_TABLE`: 익명 블록(`*T...`)이 있으면 그대로 전개하고, 없으면 행/열 격자와 셀 문자를 그린다.
+    fn table(&mut self, s: &Style, tb: &'a ac::Table, m: &DAffine2) -> Result<()> {
+        let doc = self.doc;
+        let block = tb
+            .block_record_handle
+            .and_then(|h| super::find_block_by_handle(doc, h))
+            .or_else(|| super::find_block(doc, &tb.block_name));
+        if let Some(block) = block
+            && block.entity_handles.iter().any(|h| doc.get_entity(*h).is_some())
+        {
+            if self.enter(block) {
+                let (frame, _) = ocs(&tb.normal, tb.insertion_point.z);
+                let angle = xy(&tb.horizontal_direction).try_normalize().map_or(0.0, Vec2::to_angle);
+                let placed = *m
+                    * frame
+                    * DAffine2::from_angle_translation(angle, xy(&tb.insertion_point))
+                    * DAffine2::from_translation(-xy(&block.base_point));
+                self.contents(block, &placed, s)?;
+                self.path.pop();
+            }
+            return Ok(());
+        }
+        // 블록 캐시가 없는 테이블은 행/열 격자와 셀 텍스트를 직접 복원한다.
+        let (frame, tilted) = ocs(&tb.normal, tb.insertion_point.z);
+        let angle = xy(&tb.horizontal_direction).try_normalize().map_or(0.0, Vec2::to_angle);
+        let local = *m * frame * DAffine2::from_angle_translation(angle, xy(&tb.insertion_point));
+        let col_widths: Vec<f64> = tb.columns.iter().map(|c| c.width.max(0.0)).collect();
+        let total_w: f64 = col_widths.iter().sum();
+        let row_heights: Vec<f64> = tb.rows.iter().map(|r| r.height.max(0.0)).collect();
+        let total_h: f64 = row_heights.iter().sum();
+        let mut y = 0.0;
+        let mut xs = vec![0.0];
+        for w in &col_widths {
+            xs.push(xs.last().unwrap() + w);
+        }
+        if total_w > 1e-6 && total_h > 1e-6 {
+            let mut ry = 0.0;
+            for h in std::iter::once(&0.0).chain(row_heights.iter()) {
+                ry -= h;
+                let g = Geometry::Line { a: Vec2::new(0.0, ry), b: Vec2::new(total_w, ry) };
+                self.push(s, curve::transform(&g, &local), Traits { flattened: tilted, ..Default::default() })?;
+            }
+            for &x in &xs {
+                let g = Geometry::Line { a: Vec2::new(x, 0.0), b: Vec2::new(x, -total_h) };
+                self.push(s, curve::transform(&g, &local), Traits { flattened: tilted, ..Default::default() })?;
+            }
+        }
+        for row in &tb.rows {
+            let rh = row.height.max(1.0);
+            for (ci, cell) in row.cells.iter().enumerate() {
+                let x = xs.get(ci).copied().unwrap_or(0.0);
+                let cw = col_widths.get(ci).copied().unwrap_or(0.0);
+                let content = cell.contents.iter().find_map(|c| {
+                    let raw =
+                        if !c.value.formatted_value.is_empty() { &c.value.formatted_value } else { &c.value.text };
+                    let clean = mtext::plain_text(raw);
+                    (!clean.trim().is_empty()).then_some((clean, c.text_height))
+                });
+                if let Some((text, th)) = content {
+                    let h = if th.is_finite() && th > 0.05 { th } else { (rh * 0.45).max(1.0) };
+                    let pos = Vec2::new(x + (cw * 0.5).max(0.0), y - rh * 0.5);
+                    let g = attached_text(pos, 4, h, 0.0, text);
+                    self.push(s, curve::transform(&g, &local), Traits { flattened: tilted, ..Default::default() })?;
+                }
+            }
+            y -= rh;
+        }
+        Ok(())
+    }
+
+    /// `MLEADER`: 지시선 경로(개방 폴리선)와 주석 MTEXT 또는 블록 콘텐츠를 옮긴다.
+    fn multileader(&mut self, s: &Style, ml: &'a ac::MultiLeader, m: &DAffine2) -> Result<()> {
+        let ctx = &ml.context;
+        let construction = Traits { construction: true, ..Default::default() };
+        for root in &ctx.leader_roots {
+            for line in &root.lines {
+                let mut pts: Vec<Vec2> = line.points.iter().map(xy).collect();
+                if let Some(conn) = Some(xy(&root.connection_point))
+                    && pts.last().is_some_and(|p| p.distance(conn) > 1e-6)
+                {
+                    pts.push(conn);
+                }
+                if root.landing_distance.abs() > 1e-6
+                    && let Some(dir) = xy(&root.direction).try_normalize()
+                {
+                    let end = xy(&root.connection_point) + dir * root.landing_distance;
+                    if pts.last().is_some_and(|p| p.distance(end) > 1e-6) {
+                        pts.push(end);
+                    }
+                }
+                if pts.len() >= 2 {
+                    let g = curve::polyline(pts.into_iter().map(|point| PolyVertex { point, bulge: 0.0 }), false);
+                    let flattened = has_height(&line.points);
+                    self.push(s, curve::transform(&g, m), Traits { flattened, ..construction })?;
+                }
+            }
+        }
+        if ctx.has_text_contents && !ctx.text_string.trim().is_empty() {
+            let content = mtext::plain_text(&ctx.text_string);
+            if !content.trim().is_empty() {
+                let h = if ctx.text_height.is_finite() && ctx.text_height > 1e-6 { ctx.text_height } else { 2.5 };
+                let rot = if ctx.text_rotation.abs() > 1e-9 {
+                    ctx.text_rotation
+                } else {
+                    xy(&ctx.text_direction).try_normalize().map_or(0.0, Vec2::to_angle)
+                };
+                let attachment = (ctx.text_attachment_point as usize).saturating_sub(1);
+                let g = attached_text(xy(&ctx.text_location), attachment, h, rot, content);
+                let flattened = has_height([&ctx.text_location]);
+                self.push(s, curve::transform(&g, m), Traits { flattened, ..construction })?;
+            }
+        } else if ctx.has_block_contents
+            && let Some(handle) = ctx.block_content_handle
+            && let Some(block) = super::find_block_by_handle(self.doc, handle)
+            && self.enter(block)
+        {
+            let (frame, _) = ocs(&ctx.block_content_normal, ctx.block_content_location.z);
+            let placed =
+                *m * frame * DAffine2::from_angle_translation(ctx.block_rotation, xy(&ctx.block_content_location));
+            let local = DAffine2::from_scale(Vec2::new(ctx.block_content_scale.x, ctx.block_content_scale.y))
+                * DAffine2::from_translation(-xy(&block.base_point));
+            self.contents(block, &(placed * local), s)?;
+            self.path.pop();
+        }
+        Ok(())
+    }
+
     /// 블록에 들어갈 수 있으면 경로에 올린다. 순환과 과도한 중첩은 이 참조만 건너뛴다.
     fn enter(&mut self, block: &BlockRecord) -> bool {
         let id = block.handle.value();
@@ -508,7 +713,7 @@ impl<'a> Importer<'a> {
 
     fn insert(&mut self, s: &Style, i: &'a ac::Insert, m: &DAffine2, parent: Option<&Style>) -> Result<()> {
         let doc = self.doc;
-        let Some(block) = doc.block_records.get(&i.block_name) else {
+        let Some(block) = super::find_block(doc, &i.block_name) else {
             self.count(Note::MissingBlock);
             return Ok(());
         };

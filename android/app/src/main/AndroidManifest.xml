@@ -48,30 +48,96 @@
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:mimeType="application/acad" />
                 <data android:mimeType="application/x-acad" />
                 <data android:mimeType="application/autocad" />
+                <data android:mimeType="application/autocad_dwg" />
                 <data android:mimeType="application/x-autocad" />
+                <data android:mimeType="application/x-autocad-dwg" />
                 <data android:mimeType="application/dwg" />
                 <data android:mimeType="application/x-dwg" />
+                <data android:mimeType="application/vnd.dwg" />
+                <data android:mimeType="application/vnd.autocad.dwg" />
+                <data android:mimeType="drawing/dwg" />
+                <data android:mimeType="drawing/x-dwg" />
                 <data android:mimeType="image/vnd.dwg" />
                 <data android:mimeType="image/x-dwg" />
                 <data android:mimeType="application/dxf" />
                 <data android:mimeType="application/x-dxf" />
+                <data android:mimeType="application/vnd.dxf" />
+                <data android:mimeType="drawing/dxf" />
                 <data android:mimeType="image/vnd.dxf" />
                 <data android:mimeType="image/x-dxf" />
             </intent-filter>
 
-            <!-- 일반 MIME은 도면 확장자일 때만 연다. pathPattern의 .*는 뒤로 물러나지 않으므로 이름에 점이 하나씩 더 있는 경우를 따로 적는다. pathSuffix는 API 31부터라 쓰지 않는다. -->
+            <!-- MediaStore/다운로드/카카오톡/삼성 내 파일 등은 .dwg를 숫자 ID content:// + octet-stream으로 넘긴다. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/x-binary" />
+            </intent-filter>
+
+            <!-- file:// + 일반 MIME 필터. pathPattern에는 host="*"가 필요하다(AppLinkUrlError). pathSuffix는 API 31부터라 쓰지 않는다. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="file" />
                 <data android:host="*" />
                 <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/x-binary" />
+                <data android:mimeType="text/plain" />
+                <data android:pathPattern=".*\\.dwg" />
+                <data android:pathPattern=".*\\..*\\.dwg" />
+                <data android:pathPattern=".*\\..*\\..*\\.dwg" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.dwg" />
+                <data android:pathPattern=".*\\.DWG" />
+                <data android:pathPattern=".*\\..*\\.DWG" />
+                <data android:pathPattern=".*\\..*\\..*\\.DWG" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.DWG" />
+                <data android:pathPattern=".*\\.Dwg" />
+                <data android:pathPattern=".*\\..*\\.Dwg" />
+                <data android:pathPattern=".*\\..*\\..*\\.Dwg" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.Dwg" />
+                <data android:pathPattern=".*\\.dxf" />
+                <data android:pathPattern=".*\\..*\\.dxf" />
+                <data android:pathPattern=".*\\..*\\..*\\.dxf" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.dxf" />
+                <data android:pathPattern=".*\\.DXF" />
+                <data android:pathPattern=".*\\..*\\.DXF" />
+                <data android:pathPattern=".*\\..*\\..*\\.DXF" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.DXF" />
+                <data android:pathPattern=".*\\.Dxf" />
+                <data android:pathPattern=".*\\..*\\.Dxf" />
+                <data android:pathPattern=".*\\..*\\..*\\.Dxf" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.Dxf" />
+                <data android:pathPattern=".*\\.dodo\\.json" />
+                <data android:pathPattern=".*\\..*\\.dodo\\.json" />
+                <data android:pathPattern=".*\\..*\\..*\\.dodo\\.json" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.dodo\\.json" />
+                <data android:pathPattern=".*\\.DODO\\.JSON" />
+                <data android:pathPattern=".*\\..*\\.DODO\\.JSON" />
+                <data android:pathPattern=".*\\..*\\..*\\.DODO\\.JSON" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.DODO\\.JSON" />
+                <data android:pathPattern=".*\\.Dodo\\.json" />
+                <data android:pathPattern=".*\\..*\\.Dodo\\.json" />
+                <data android:pathPattern=".*\\..*\\..*\\.Dodo\\.json" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.Dodo\\.json" />
+            </intent-filter>
+
+            <!-- text/plain은 content://에서도 도면 확장자일 때만 연다. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:host="*" />
                 <data android:mimeType="text/plain" />
                 <data android:pathPattern=".*\\.dwg" />
                 <data android:pathPattern=".*\\..*\\.dwg" />
@@ -115,6 +181,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:host="*" />
@@ -133,10 +200,11 @@
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.Dodo\\.json" />
             </intent-filter>
 
-            <!-- MIME을 알려 주지 않는 파일 관리자. -->
+            <!-- MIME을 알려 주지 않는 파일 관리자(file:// 및 content://). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:host="*" />
@@ -176,6 +244,34 @@
                 <data android:pathPattern=".*\\..*\\.Dodo\\.json" />
                 <data android:pathPattern=".*\\..*\\..*\\.Dodo\\.json" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.Dodo\\.json" />
+            </intent-filter>
+
+            <!-- 카카오톡·드라이브·내 파일의 '공유 → dodoCAD' 지원. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/acad" />
+                <data android:mimeType="application/x-acad" />
+                <data android:mimeType="application/autocad" />
+                <data android:mimeType="application/autocad_dwg" />
+                <data android:mimeType="application/x-autocad" />
+                <data android:mimeType="application/x-autocad-dwg" />
+                <data android:mimeType="application/dwg" />
+                <data android:mimeType="application/x-dwg" />
+                <data android:mimeType="application/vnd.dwg" />
+                <data android:mimeType="application/vnd.autocad.dwg" />
+                <data android:mimeType="drawing/dwg" />
+                <data android:mimeType="drawing/x-dwg" />
+                <data android:mimeType="image/vnd.dwg" />
+                <data android:mimeType="image/x-dwg" />
+                <data android:mimeType="application/dxf" />
+                <data android:mimeType="application/x-dxf" />
+                <data android:mimeType="application/vnd.dxf" />
+                <data android:mimeType="drawing/dxf" />
+                <data android:mimeType="image/vnd.dxf" />
+                <data android:mimeType="image/x-dxf" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/x-binary" />
             </intent-filter>
         </activity>
     </application>
