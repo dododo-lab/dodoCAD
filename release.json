@@ -1,0 +1,30 @@
+{
+  "appName": "dodoCAD",
+  "packageId": "com.dodocad.app",
+  "version": "0.4.0-internal",
+  "versionCode": 4,
+  "tag": "v0.4.0-internal",
+  "releaseDate": "2026-12-27",
+  "fileName": "dodoCAD-v0.4.0-internal.apk",
+  "sizeBytes": 19644342,
+  "sizeHuman": "18.7 MB",
+  "sha256": "5729754b9cb9b743860a05148f8f7896d28644a236fe34ee93acd3d942533127",
+  "minAndroid": "Android 8.0 (API 26)",
+  "targetAndroid": "Android 17 (API 37)",
+  "abis": ["arm64-v8a", "x86_64"],
+  "domain": "https://cad.dododo.app",
+  "repoUrl": "https://github.com/dododo-lab/dodoCAD",
+  "releaseUrl": "https://github.com/dododo-lab/dodoCAD/releases/tag/v0.4.0-internal",
+  "apkUrl": "https://github.com/dododo-lab/dodoCAD/releases/download/v0.4.0-internal/dodoCAD-v0.4.0-internal.apk",
+  "sha256Url": "https://github.com/dododo-lab/dodoCAD/releases/download/v0.4.0-internal/dodoCAD-v0.4.0-internal.apk.sha256",
+  "samplePdfUrl": "./assets/Bracket_01.pdf",
+  "previewUrl": "./preview/",
+  "highlights": [
+    "Do+CAD 브랜드 로고 및 Adaptive Icon / Android 12+ 스플래시",
+    "앱 실행 시 4단계 벡터 드로우인 모션(탭 스킵·감소 모션 대응)",
+    "순수 Rust 벡터 PDF 1.4 내보내기(A4 자동 방향, 도면틀, 표제란, WinAnsi 기호)",
+    "태블릿 네이티브 3열 워크스페이스(좌측 레일, 우측 도킹 인스펙터, S-Pen/마우스/단축키)",
+    "DXF 확장(INSERT·MTEXT·ELLIPSE·SPLINE·HATCH) 및 레이어 추가·삭제·그리드 5단계",
+    "R8 최적화·리소스 축소 적용(18.7 MB, 에뮬레이터 콜드 런치 361 ms)"
+  ]
+}
