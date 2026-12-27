@@ -52,6 +52,10 @@ pub struct Overlay {
     pub preview: Vec<Geometry>,
     /// 배율·대칭의 변환 결과. 원본 위에 반투명하게 겹친다.
     pub ghost: Vec<Geometry>,
+    /// 연장으로 새로 생길 부분. 민트 점선으로 그린다.
+    pub extension: Vec<Geometry>,
+    /// 연장이 닿을 교점과 모따기의 절단점.
+    pub markers: Vec<Vec2>,
     /// 배율 기준점 또는 대칭축의 첫 점.
     pub base_point: Option<Vec2>,
     /// 대칭축의 두 점.
@@ -404,6 +408,14 @@ impl Builder<'_> {
                 self.entity(g, style);
             }
         }
+        let extension = Style { width: 2.0, line_type: LineType::Hidden, ..preview };
+        for g in o.extension.iter().filter(|g| g.validate().is_ok()) {
+            self.entity(g, extension);
+        }
+        for p in &o.markers {
+            let (p, half) = (self.px(*p), Vec2::splat(self.dp(4.0)));
+            self.list.fill_rect(p - half, p + half, linear(color::EDIT_POINT, 1.0));
+        }
         if let Some((a, b)) = o.axis {
             let st = Style {
                 color: linear(color::MIRROR_AXIS, 1.0),
@@ -725,6 +737,21 @@ mod tests {
     /// 단색 사각형의 (최소, 최대, 색).
     fn rects(l: &DrawList) -> Vec<([f32; 2], [f32; 2], Rgba)> {
         l.triangles.chunks(6).map(|q| (q[0].pos, q[2].pos, q[0].color)).collect()
+    }
+
+    /// 연장은 2dp 점선, 교점은 화면 크기가 일정한 8dp 표식이다.
+    #[test]
+    fn extension_is_dashed_with_fixed_size_markers() {
+        for (px_per_mm, density) in [(1.0, 1.0), (4.0, 2.0)] {
+            let camera = Camera2D { center: Vec2::ZERO, px_per_mm };
+            let extension = vec![Geometry::Line { a: v(-10.0, 0.0), b: v(10.0, 0.0) }];
+            let overlay = Overlay { extension, markers: vec![v(10.0, 0.0)], ..Default::default() };
+            let l = list(&Editor::default(), camera, &overlay, density, &mut FontAtlas::new());
+            assert!(l.segments.len() > 1, "점선은 여러 조각이다");
+            let [(min, max, color)] = rects(&l)[..] else { panic!() };
+            assert_eq!(color, linear(color::EDIT_POINT, 1.0));
+            assert!((f64::from(max[0] - min[0]) - 8.0 * density).abs() < 1e-4);
+        }
     }
 
     #[test]

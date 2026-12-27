@@ -111,16 +111,16 @@ impl Ring {
     }
 }
 
-/// 문서에서 돌출 단면이 될 닫힌 윤곽을 모은다. `only`가 있으면 그 형상만 사용한다.
+/// 문서에서 돌출 단면이 될 닫힌 윤곽을 모은다. `only`가 있으면 그 형상만 사용한다. 보조선은 언제나 제외한다.
 pub fn profile_loops(doc: &Document, only: Option<&[EntityId]>) -> Result<Vec<Vec<Seg>>> {
     let mut loops = vec![];
     let mut open: Vec<Vec<Seg>> = vec![];
     for e in doc.entities() {
         let eligible = match only {
             Some(ids) => ids.contains(&e.id),
-            None => !e.construction && doc.layer(e.layer).is_some_and(|l| l.visible && l.extrudable),
+            None => doc.layer(e.layer).is_some_and(|l| l.visible && l.extrudable),
         };
-        if !eligible || e.geometry.is_annotation() {
+        if !eligible || e.construction || e.geometry.is_annotation() {
             continue;
         }
         if e.geometry.is_closed() {

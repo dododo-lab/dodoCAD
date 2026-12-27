@@ -65,14 +65,14 @@ enum class ToolTab(@param:StringRes val label: Int, val tools: List<CadTool>) {
         R.string.tab_edit,
         listOf(
             CadTool.Move, CadTool.Copy, CadTool.Rotate, CadTool.Scale, CadTool.Mirror, CadTool.Offset, CadTool.Trim,
-            CadTool.Fillet, CadTool.Delete,
+            CadTool.Extend, CadTool.Fillet, CadTool.Chamfer, CadTool.Delete,
         ),
     ),
     Measure(R.string.tab_measure, listOf(CadTool.Distance, CadTool.Angle, CadTool.Radius, CadTool.Area)),
     Solid(R.string.tab_solid, listOf(CadTool.Extrude, CadTool.Orbit, CadTool.Fit)),
 }
 
-enum class CadPanel { None, Layers, Keypad }
+enum class CadPanel { None, Layers, Properties, Keypad }
 
 enum class ExportKind(val mime: String, val extension: String) {
     Document("application/json", ".dodo.json"),
@@ -122,8 +122,22 @@ data class CadUiState(
     val settingsOpen: Boolean = false,
     /** 영역 출력에만 쓰는 임시 옵션. 캡처를 시작할 때 설정에서 복사하고 끝나면 버린다. */
     val pdfOptions: PdfQuickOptions? = null,
+    /** 선택·속성·배열 요청의 응답을 기다리는 중이라 다시 누를 수 없는지. */
+    val acting: Boolean = false,
+    /** 속성 입력란에 초점이 있는지. */
+    val typing: Boolean = false,
+    /** 고치는 중인 치수와 마지막으로 거부된 이유. */
+    val propertyDraft: PropertyDraft? = null,
+    val propertyError: CadError? = null,
+    /** 적용하지 않은 치수를 버릴지 묻는 중인지. */
+    val confirmingDraft: Boolean = false,
+    val arrayOpen: Boolean = false,
+    val arrayError: CadError? = null,
     val failed: Boolean = false,
 ) {
+    /** 적용하지 않은 치수가 있는지. 있는 동안에는 속성 패널을 떠나기 전에 확인을 받는다. */
+    val draftDirty: Boolean get() = propertyDraft?.dirty == true
+
     val dirty: Boolean get() = savedRevision.isNotEmpty() && hud.docRevision != savedRevision
 
     /** 인스펙터가 도면을 가리지 않는 고정 열인지. 도구를 바꾸거나 뒤로 가도 닫지 않는다. */
@@ -148,14 +162,33 @@ data class CadUiState(
      */
     fun receive(change: NativeStateReader.Change): CadUiState {
         val next = change.hud ?: hud
-        return copy(
+        val entity = next.selectionSummary?.entity
+        // 고른 객체나 그 치수가 바뀌었으면 이전 값에서 시작한 초안은 쓸 수 없다.
+        val draft = propertyDraft?.takeIf { it.entity == entity }
+        val updated = copy(
             hud = next,
             layers = change.layers ?: layers,
             // 자리가 바뀌거나 사라지면 이전 문자의 오류를 남기지 않는다.
             textError = textError.takeIf { next.textPrompt == hud.textPrompt },
             pdfOptions = pdfOptions.takeUnless { hud.capturingPdf && !next.capturingPdf },
+            propertyDraft = draft,
+            propertyError = propertyError.takeIf { draft != null },
+            arrayOpen = arrayOpen && next.selectionSummary != null,
         )
+        // 속성은 2D 전용이다.
+        return if (next.solid && updated.panel == CadPanel.Properties) updated.leaveProperties() else updated
     }
+
+    private fun leaveProperties(): CadUiState =
+        if (docked) show(CadPanel.Layers) else hidePanel().copy(lastPanel = CadPanel.Layers)
+
+    /** 고른 객체의 치수 하나를 고친 상태. 고칠 객체가 없으면 그대로다. */
+    fun editProperty(field: PropertyField, text: String): CadUiState {
+        val entity = hud.selectionSummary?.entity ?: return this
+        return copy(propertyDraft = (propertyDraft ?: PropertyDraft(entity)).type(field, text), propertyError = null)
+    }
+
+    fun discardDraft(): CadUiState = copy(propertyDraft = null, propertyError = null, confirmingDraft = false)
 
     fun beginPdfArea(): CadUiState = copy(pdfOptions = PdfQuickOptions.of(settings))
 
@@ -261,6 +294,16 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     private var dialogRequests = 0
     private var submittingKeypad = false
 
+    /** 치수 초안을 버리기로 하면 이어서 할 일. */
+    private var afterDraft: () -> Unit = {}
+
+    /** 지금 누른 획이 화면 탐색이라 선택을 바꾸지 않는지. */
+    private var navigating = false
+
+    /** 읽지 못한 복구 파일을 덮어쓰지 않도록 이번 세션의 자동 저장을 멈췄는지. */
+    @Volatile
+    private var autosaveBlocked = false
+
     /** PDF 영역 지정을 시작하기 직전의 도구. 지정하는 중에만 있다. */
     private var toolBeforeCapture: CadTool? = null
 
@@ -330,8 +373,17 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         return refresh()
     }
 
+    /** 치수를 고치는 동안에는 탐색만 넘기고, 선택을 바꿀 획은 확정하기 직전에 취소해 초안을 버릴지 묻는다. */
     fun touch(event: CadTouchEvent) {
-        bridge?.touch(event)
+        if (event.action == "down") navigating = false
+        if (event.navigates) navigating = true
+        val commits = !navigating && (event.action == "up" || event.action == "pointerUp")
+        if (commits && mutableState.value.draftDirty) {
+            bridge?.touch(event.copy(action = "cancel", changedId = -1))
+            guardDraft {}
+        } else {
+            bridge?.touch(event)
+        }
     }
 
     private fun requestFrames() {
@@ -393,17 +445,20 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         if (previous.layout == null || previous.docked != docked) send { setBarsOverlay(!docked) }
     }
 
-    fun togglePanel(panel: CadPanel) = mutableState.update { if (it.panel == panel) it.hidePanel() else it.show(panel) }
+    fun togglePanel(panel: CadPanel) =
+        guardDraft { mutableState.update { if (it.panel == panel) it.hidePanel() else it.show(panel) } }
 
-    fun showPanel(panel: CadPanel) = mutableState.update { if (it.panel == panel) it else it.show(panel) }
+    fun showPanel(panel: CadPanel) {
+        if (panel != mutableState.value.panel) guardDraft { mutableState.update { it.show(panel) } }
+    }
 
     fun toggleInspector() =
-        mutableState.update { if (it.panel == CadPanel.None) it.show(it.lastPanel) else it.hidePanel() }
+        guardDraft { mutableState.update { if (it.panel == CadPanel.None) it.show(it.lastPanel) else it.hidePanel() } }
 
     /** 치수 배지와 좌표 표시줄. 고정된 도크에서는 이미 열린 키패드를 닫지 않는다. */
     fun openKeypad() = if (mutableState.value.docked) showPanel(CadPanel.Keypad) else togglePanel(CadPanel.Keypad)
 
-    fun closePanel() = mutableState.update(CadUiState::hidePanel)
+    fun closePanel() = guardDraft { mutableState.update(CadUiState::hidePanel) }
 
     private fun closeOverlay() = mutableState.update(CadUiState::hideOverlay)
 
@@ -422,7 +477,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     private fun submitKeypad() {
         val native = bridge ?: return
         if (submittingKeypad) return
-        val values = mutableState.value.keypad.submission()
+        val values = mutableState.value.run { keypad.submission(anyLength = hud.tool == CadTool.Chamfer) }
         if (values == null) {
             mutableState.update { it.copy(keypadInvalid = true) }
             return
@@ -447,11 +502,17 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     /** PDF 영역을 지정하는 동안에는 화면 맞춤만 받는다. */
     fun selectTool(tool: CadTool) {
         if (tool != CadTool.Fit && mutableState.value.hud.capturingPdf) return
-        if (tool != CadTool.Fit) closeOverlay()
-        send { setTool(tool) }
+        // 맞춤은 시점만 바꾸므로 고치던 치수와 무관하다.
+        if (tool == CadTool.Fit) return send { setTool(tool) }
+        guardDraft {
+            closeOverlay()
+            send { setTool(tool) }
+        }
     }
 
-    fun selectTab(tab: ToolTab) {
+    fun selectTab(tab: ToolTab) = guardDraft { changeTab(tab) }
+
+    private fun changeTab(tab: ToolTab) {
         val current = mutableState.value
         if (tab == current.tab) return
         tabBeforeSelection = null
@@ -461,12 +522,12 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     }
 
     fun setSolid(solid: Boolean) {
-        if (solid != mutableState.value.hud.solid) send { setSolidMode(solid) }
+        if (solid != mutableState.value.hud.solid) guardDraft { send { setSolidMode(solid) } }
     }
 
-    fun undo() = send { undo() }
+    fun undo() = guardDraft { send { undo() } }
 
-    fun redo() = send { redo() }
+    fun redo() = guardDraft { send { redo() } }
 
     fun setSnap(kind: SnapKind, enabled: Boolean) = send { setSnap(kind, enabled) }
 
@@ -478,6 +539,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     fun back(): Boolean {
         val s = mutableState.value
         when {
+            s.draftDirty -> guardDraft { back() }
             s.hud.capturingPdf -> cancelPdfArea()
             s.panel != CadPanel.None && !s.docked -> closeOverlay()
             s.hud.solid -> setSolid(false)
@@ -545,6 +607,97 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         }
     }
 
+    // ── 선택과 속성 ─────────────────────────────────────────────
+
+    /** 보이고 잠기지 않은 객체를 모두 고른다. */
+    fun selectAll() = guardDraft {
+        val hud = mutableState.value.hud
+        if (hud.solid || hud.capturingPdf) return@guardDraft
+        act(CadActions.selectAll()) { error ->
+            announce(error)
+            if (error == null && mutableState.value.hud.selection.isEmpty()) {
+                pendingMessages.trySend(CadMessage(text(R.string.select_all_empty)))
+            }
+        }
+    }
+
+    fun clearSelection() = guardDraft { act(CadActions.clearSelection()) }
+
+    fun setEntityLayer(layerId: Long) = act(CadActions.setEntityLayer(layerId))
+
+    fun setEntityConstruction(construction: Boolean) = act(CadActions.setEntityConstruction(construction))
+
+    fun editProperty(field: PropertyField, text: String) = mutableState.update { it.editProperty(field, text) }
+
+    fun setTyping(typing: Boolean) = mutableState.update { it.copy(typing = typing) }
+
+    /** 고친 치수를 적용한다. 실패하면 초안을 그대로 두고 이유를 함께 보인다. */
+    fun updateEntity() {
+        val request = mutableState.value.propertyDraft?.request() ?: return
+        act(request) { error ->
+            mutableState.update { if (error == null) it.discardDraft() else it.copy(propertyError = error) }
+        }
+    }
+
+    fun openArray() = mutableState.update {
+        if (it.draftDirty || it.acting || it.hud.selectionSummary == null) it else it.copy(arrayOpen = true, arrayError = null)
+    }
+
+    fun closeArray() = mutableState.update { it.copy(arrayOpen = false, arrayError = null) }
+
+    fun clearArrayError() = mutableState.update { it.copy(arrayError = null) }
+
+    fun applyArray(request: ArrayRequest) = when (request) {
+        is ArrayRequest.Rectangular -> request.run { rectangularArray(rows, cols, dx, dy) }
+        is ArrayRequest.Polar -> request.run { polarArray(cx, cy, count, angleDeg, rotateItems) }
+    }
+
+    fun rectangularArray(rows: Int, cols: Int, dx: Double, dy: Double) =
+        act(CadActions.rectangularArray(rows, cols, dx, dy), ::finishArray)
+
+    fun polarArray(cx: Double, cy: Double, count: Int, angleDeg: Double, rotateItems: Boolean) =
+        act(CadActions.polarArray(cx, cy, count, angleDeg, rotateItems), ::finishArray)
+
+    /** 성공하면 창을 닫고, 실패하면 입력을 고칠 수 있게 남긴다. */
+    private fun finishArray(error: CadError?) =
+        mutableState.update { it.copy(arrayOpen = it.arrayOpen && error != null, arrayError = error) }
+
+    /** 요청을 하나씩만 보낸다. 앞선 응답을 기다리는 동안의 누름은 버린다. */
+    private fun act(request: String, onResult: (CadError?) -> Unit = ::announce) {
+        if (bridge == null || mutableState.value.acting) return
+        mutableState.update { it.copy(acting = true) }
+        dialogRequest({ error ->
+            mutableState.update { it.copy(acting = false) }
+            onResult(error)
+        }) { executeAction(request) }
+    }
+
+    private fun announce(error: CadError?) {
+        if (error != null) pendingMessages.trySend(CadMessage(error.message, error = true))
+    }
+
+    /** 적용하지 않은 치수를 잃게 되는 동작은 먼저 묻는다. */
+    fun guardDraft(action: () -> Unit) {
+        if (mutableState.value.draftDirty) {
+            afterDraft = action
+            mutableState.update { it.copy(confirmingDraft = true) }
+        } else {
+            action()
+        }
+    }
+
+    fun keepDraft() {
+        afterDraft = {}
+        mutableState.update { it.copy(confirmingDraft = false) }
+    }
+
+    fun discardDraft() {
+        val action = afterDraft
+        afterDraft = {}
+        mutableState.update(CadUiState::discardDraft)
+        action()
+    }
+
     // ── 설정 ────────────────────────────────────────────────────
 
     fun openSettings() = showSettings(true)
@@ -590,7 +743,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     /** 파일 선택기와 외부 앱이 넘긴 도면. */
     fun openFile(uri: Uri) = replaceWith(Replacement.File(uri))
 
-    private fun replaceWith(request: Replacement) {
+    private fun replaceWith(request: Replacement) = guardDraft {
         if (bridge != null && replacements.offer(request)) startReplacement()
     }
 
@@ -757,7 +910,9 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     }
 
     /** 2D 도면에서 내보낼 영역을 지정하기 시작한다. 객체 선택은 그대로 둔다. */
-    fun startPdfArea() {
+    fun startPdfArea() = guardDraft(::beginPdfArea)
+
+    private fun beginPdfArea() {
         refresh()
         val hud = mutableState.value.hud
         if (busyJobs > 0 || pdfRequest != null || hud.capturingPdf) return
@@ -903,7 +1058,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
             while (true) {
                 val n = it.read(buffer)
                 if (n < 0) break
-                if (out.size() + n > MAX_FILE_BYTES) throw UnreadableFile(R.string.file_too_large)
+                if (out.size() + n > MAX_DRAWING_BYTES) throw UnreadableFile(R.string.file_too_large)
                 out.write(buffer, 0, n)
             }
             out.toByteArray()
@@ -931,7 +1086,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     fun autosave() {
         val native = bridge ?: return
         val s = mutableState.value
-        if (!ready || !s.settings.autosaveEnabled || s.hud.docRevision == autosavedRevision) return
+        if (!ready || autosaveBlocked || !s.settings.autosaveEnabled || s.hud.docRevision == autosavedRevision) return
         viewModelScope.launch(commands) {
             val data = native.exportDocument() ?: return@launch
             if (!mutableState.value.settings.autosaveEnabled) return@launch
@@ -955,24 +1110,33 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         }
     }
 
-    /** 복구 사본이 있으면 저장된 값 그대로 열고, 없으면 설정한 기본값으로 샘플을 시작한다. */
+    /**
+     * 복구 사본이 있으면 저장된 값 그대로 열고, 없으면 설정한 기본값으로 샘플을 시작한다.
+     *
+     * 손상된 사본은 따로 옮겨 보관하고, 옮기지 못했거나 읽지 못한 이유를 모르면 원본을 덮어쓰지 않는다.
+     */
     private suspend fun restore() {
         val native = bridge ?: return
         val settings = mutableState.value.settings
-        val restored = withContext(commands) {
-            val copied = try {
-                settings.autosaveEnabled && native.importDocument(autosave.readFully()).ok
-            } catch (_: IOException) {
-                false // 첫 실행이거나 읽을 수 없으면 샘플로 시작한다.
+        // 복구 실패는 아래에서 한 번만 알리므로 HUD의 오류는 따로 띄우지 않는다.
+        dialogRequests += 1
+        val outcome = withContext(commands) {
+            val outcome = if (settings.autosaveEnabled) {
+                AutosaveRecovery(autosave.baseFile, autosave::readFully).recover(native::importDocument)
+            } else {
+                AutosaveOutcome.Missing
             }
             val engine = AppSettings()
-            if (!copied && settings.run { gridStepMm != engine.gridStepMm || extrusionHeightMm != engine.extrusionHeightMm }) {
+            if (outcome != AutosaveOutcome.Restored && settings.run { gridStepMm != engine.gridStepMm || extrusionHeightMm != engine.extrusionHeightMm }) {
                 native.importDocument(withDefaults(asset(SAMPLE_ASSET), settings))
             }
             applySnaps(native, settings)
-            copied
+            outcome
         }
+        autosaveBlocked = outcome == AutosaveOutcome.Protected
         settle(native)
+        dialogRequests -= 1
+        val restored = outcome == AutosaveOutcome.Restored
         val clean = !restored || !preferences.getBoolean(KEY_DIRTY, false)
         mutableState.update {
             it.copy(
@@ -980,6 +1144,12 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
                 savedRevision = if (clean) it.hud.docRevision else UNSAVED,
             )
         }
+        val notice = when (outcome) {
+            AutosaveOutcome.Quarantined -> R.string.autosave_quarantined
+            AutosaveOutcome.Protected -> R.string.autosave_protected
+            AutosaveOutcome.Missing, AutosaveOutcome.Restored -> return
+        }
+        pendingMessages.trySend(CadMessage(text(notice), error = true))
     }
 
     private fun text(@StringRes id: Int, vararg args: Any): String = getApplication<Application>().getString(id, *args)
@@ -1001,6 +1171,5 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         const val NEW_ASSET = "new.dodo.json"
         const val SAMPLE_ASSET = "Bracket_01.dodo.json"
         const val SAMPLE_TITLE = "Bracket_01"
-        const val MAX_FILE_BYTES = 128 * 1024 * 1024
     }
 }

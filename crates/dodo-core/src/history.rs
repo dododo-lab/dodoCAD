@@ -1,6 +1,10 @@
-//! 가역 델타 기반 Undo/Redo. 횟수 상한이 없고 바뀐 항목만 저장한다.
+//! 가역 델타 기반 Undo/Redo. 바뀐 항목만 저장하며 최근 [`MAX_HISTORY`]건까지 되돌릴 수 있다.
 
 use crate::{Document, Entity, Layer, LayerId};
+use std::collections::VecDeque;
+
+/// 되돌릴 수 있는 이력의 상한. 넘치면 가장 오래된 것부터 버린다.
+const MAX_HISTORY: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Change {
@@ -64,9 +68,12 @@ struct Transaction {
 
 #[derive(Debug, Clone, Default)]
 pub struct History {
-    undo: Vec<Transaction>,
+    undo: VecDeque<Transaction>,
     redo: Vec<Transaction>,
+    /// 커밋과 병합 때만 늘고 다시 쓰지 않는다.
     last_serial: u64,
+    /// 만료된 마지막 이력의 번호. 더 되돌릴 수 없는 상태의 위치다.
+    base_serial: u64,
 }
 
 impl History {
@@ -79,8 +86,13 @@ impl History {
             c.apply(doc, true);
         }
         self.last_serial += 1;
-        self.undo.push(Transaction { serial: self.last_serial, changes });
+        self.undo.push_back(Transaction { serial: self.last_serial, changes });
         self.redo.clear();
+        if self.undo.len() > MAX_HISTORY
+            && let Some(expired) = self.undo.pop_front()
+        {
+            self.base_serial = expired.serial;
+        }
     }
 
     /// 직전 이력이 높이 변경 하나뿐이면 같은 이력에 합친다(슬라이더 드래그).
@@ -88,7 +100,7 @@ impl History {
         if !self.redo.is_empty() {
             return false;
         }
-        let Some(t) = self.undo.last_mut() else { return false };
+        let Some(t) = self.undo.back_mut() else { return false };
         let [Change::Height { after, .. }] = t.changes.as_mut_slice() else { return false };
         *after = value;
         doc.height_mm = value;
@@ -98,7 +110,7 @@ impl History {
     }
 
     pub(crate) fn undo(&mut self, doc: &mut Document) -> bool {
-        let Some(t) = self.undo.pop() else { return false };
+        let Some(t) = self.undo.pop_back() else { return false };
         for c in t.changes.iter().rev() {
             c.apply(doc, false);
         }
@@ -111,7 +123,7 @@ impl History {
         for c in &t.changes {
             c.apply(doc, true);
         }
-        self.undo.push(t);
+        self.undo.push_back(t);
         true
     }
 
@@ -123,6 +135,6 @@ impl History {
     }
     /// 현재 문서 상태를 가리키는 식별자. 이력을 되돌려 같은 상태가 되면 같은 값이 된다.
     pub fn position(&self) -> u64 {
-        self.undo.last().map_or(0, |t| t.serial)
+        self.undo.back().map_or(self.base_serial, |t| t.serial)
     }
 }

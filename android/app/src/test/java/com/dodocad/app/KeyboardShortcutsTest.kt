@@ -34,6 +34,8 @@ class KeyboardShortcutsTest {
         KeyEvent.KEYCODE_T to CadShortcut.Tool(ToolTab.Draw, CadTool.Text),
         KeyEvent.KEYCODE_M to CadShortcut.Tool(ToolTab.Edit, CadTool.Move),
         KeyEvent.KEYCODE_S to CadShortcut.Tool(ToolTab.Edit, CadTool.Scale),
+        KeyEvent.KEYCODE_E to CadShortcut.Tool(ToolTab.Edit, CadTool.Extend),
+        KeyEvent.KEYCODE_K to CadShortcut.Tool(ToolTab.Edit, CadTool.Chamfer),
     )
 
     @Test
@@ -41,7 +43,7 @@ class KeyboardShortcutsTest {
         for ((key, shortcut) in plain) {
             assertEquals(shortcut, resolve(key))
             // 정하지 않은 조합은 실행하지 않는다.
-            assertNull(resolve(key, command = true))
+            if (key != KeyEvent.KEYCODE_A) assertNull(resolve(key, command = true))
             assertNull(resolve(key, shift = true))
             assertNull(resolve(key, alt = true))
             if (shortcut is CadShortcut.Tool) assertTrue(shortcut.tool in shortcut.tab.tools)
@@ -56,6 +58,53 @@ class KeyboardShortcutsTest {
         assertEquals(CadShortcut.Redo, resolve(KeyEvent.KEYCODE_Z, command = true, shift = true))
         assertEquals(CadShortcut.Redo, resolve(KeyEvent.KEYCODE_Y, command = true))
         assertNull(resolve(KeyEvent.KEYCODE_Z, command = true, alt = true))
+    }
+
+    /** Ctrl와 Meta는 같은 `command`로 들어온다. A 단독은 호 도구다. */
+    @Test
+    fun commandASelectsAll() {
+        val a = KeyEvent.KEYCODE_A
+        for (keypadOpen in listOf(false, true)) {
+            assertEquals(CadShortcut.SelectAll, resolve(a, command = true, keypadOpen = keypadOpen))
+            assertNull(resolve(a, command = true, shift = true, keypadOpen = keypadOpen))
+            assertNull(resolve(a, command = true, alt = true, keypadOpen = keypadOpen))
+            assertEquals(CadShortcut.Tool(ToolTab.Draw, CadTool.Arc), resolve(a, keypadOpen = keypadOpen))
+        }
+        assertTrue(allowed(CadShortcut.SelectAll, CadUiState()))
+        for (blocked in listOf(
+            CadUiState(hud = HudState(solid = true)),
+            CadUiState(hud = HudState(tool = CadTool.PdfArea)),
+            CadUiState(hud = HudState(textPrompt = CadTextPrompt(0.0, 0.0, 5.0))),
+            CadUiState(opening = true),
+            CadUiState(acting = true),
+            CadUiState(settingsOpen = true),
+            CadUiState(confirmingDiscard = true),
+        )) {
+            assertFalse("$blocked", allowed(CadShortcut.SelectAll, blocked))
+        }
+    }
+
+    @Test
+    fun newEditToolsArePlanOnly() {
+        for (tool in listOf(CadTool.Extend, CadTool.Chamfer)) {
+            val shortcut = CadShortcut.Tool(ToolTab.Edit, tool)
+            assertTrue(allowed(shortcut, CadUiState()))
+            assertFalse(allowed(shortcut, CadUiState(hud = HudState(solid = true))))
+        }
+        // 이전부터 있던 도구는 3D에서도 2D로 돌아가며 시작한다.
+        val move = CadShortcut.Tool(ToolTab.Edit, CadTool.Move)
+        assertTrue(allowed(move, CadUiState(hud = HudState(solid = true))))
+    }
+
+    /** 속성 입력란과 새 대화상자가 열린 동안에는 도면을 바꾸지 않는다. */
+    @Test
+    fun propertyEntryKeepsKeysFromTheDrawing() {
+        val hud = HudState(canUndo = true, canRedo = true, selection = listOf(1))
+        val all = plain.values + CadShortcut.Undo + CadShortcut.Redo + CadShortcut.SelectAll + CadShortcut.Settings
+        assertEquals(setOf<CadShortcut>(CadShortcut.Back), all.filter { allowed(it, CadUiState(hud = hud, typing = true)) }.toSet())
+        for (modal in listOf(CadUiState(hud = hud, arrayOpen = true), CadUiState(hud = hud, confirmingDraft = true))) {
+            assertTrue(all.none { allowed(it, modal) })
+        }
     }
 
     @Test

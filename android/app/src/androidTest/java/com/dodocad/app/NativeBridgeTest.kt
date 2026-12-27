@@ -1,5 +1,6 @@
 package com.dodocad.app
 
+import android.util.AtomicFile
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.dodocad.app.bridge.CadJson
@@ -9,9 +10,19 @@ import com.dodocad.app.bridge.CadTextPrompt
 import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.CadTouchEvent
 import com.dodocad.app.bridge.DimensionField
+import com.dodocad.app.bridge.EntityDetails
 import com.dodocad.app.bridge.HudState
 import com.dodocad.app.bridge.LayerProperty
+import com.dodocad.app.viewmodel.AutosaveOutcome
+import com.dodocad.app.viewmodel.AutosaveRecovery
+import com.dodocad.app.viewmodel.CadActions
+import com.dodocad.app.viewmodel.PropertyDraft
+import com.dodocad.app.viewmodel.PropertyField
+import java.io.File
+import java.io.IOException
 import java.lang.reflect.Modifier
+import java.nio.file.Files
+import java.nio.file.Path
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -210,10 +221,106 @@ class NativeBridgeTest {
         }
     }
 
+    /** v1.5에서 추가한 범용 액션. 요청부터 HUD 요약까지 실제 라이브러리로 왕복한다. */
+    @Test
+    fun executesActions() {
+        val bridge = checkNotNull(CadNativeBridge.create(2f))
+        fun hud() = checkNotNull(CadJson.hud(bridge.hudJson()))
+        fun changed(request: String): Boolean {
+            val response = bridge.executeAction(request)
+            assertTrue("$request: ${response.error}", response.ok)
+            return response.data!!.getBoolean("changed")
+        }
+        try {
+            val revision = hud().docRevision
+            assertNull(hud().selectionSummary)
+            assertTrue(changed(CadActions.selectAll()))
+            assertFalse(changed(CadActions.selectAll()))
+            assertEquals(hud().selection.size, hud().selectionSummary?.count)
+            assertNull("여러 레이어가 섞여 있다", hud().selectionSummary?.layerId)
+            assertTrue(changed(CadActions.clearSelection()))
+            assertEquals("선택은 도면을 바꾸지 않는다", revision, hud().docRevision)
+
+            val empty = bridge.executeAction(CadActions.setEntityConstruction(true)).error
+            assertEquals("NOT_FOUND", empty?.code)
+            for (bad in listOf("", "{", "[]", "{}", """{"action":"nope"}""", """{"action":"selectAll","x":1}""")) {
+                val error = checkNotNull(bridge.executeAction(bad).error)
+                assertEquals(bad, "INVALID_EVENT", error.code)
+                assertEquals("요청 형식을 확인하세요", error.message)
+            }
+
+            // 빈 도면에 문자 하나를 놓고 고친다.
+            assertTrue(changed(CadActions.selectAll()))
+            bridge.setTool(CadTool.Delete)
+            bridge.setTool(CadTool.Text)
+            assertTrue(bridge.submitDimension(DimensionField.Absolute, "10,20").ok)
+            assertTrue(bridge.submitText("가", 5.0, 0.0).ok)
+            assertTrue(changed(CadActions.selectAll()))
+            val text = hud().selectionSummary?.entity as EntityDetails.Text
+            val content = "첫째 \"줄\"\n둘째 \\ 줄"
+            val draft = PropertyDraft(text).type(PropertyField.Content, content).type(PropertyField.Height, "7,5")
+            assertTrue(changed(checkNotNull(draft.request())))
+            assertEquals(text.copy(content = content, heightMm = 7.5), hud().selectionSummary?.entity)
+
+            assertTrue(changed(CadActions.setEntityLayer(8)))
+            assertEquals(8L, hud().selectionSummary?.layerId)
+            assertTrue(changed(CadActions.rectangularArray(2, 3, 20.0, -20.0)))
+            assertEquals(6 to 1, hud().entityCount to hud().selection.size)
+            bridge.undo()
+            assertTrue(changed(CadActions.polarArray(0.0, 0.0, 4, 360.0, true)))
+            assertEquals(4, hud().entityCount)
+            val over = checkNotNull(bridge.executeAction(CadActions.rectangularArray(1, 502, 1.0, 1.0)).error)
+            assertEquals("INVALID_DIMENSION" to "사본은 최대 500개까지 만들 수 있습니다. 개수를 줄이세요.", over.code to over.message)
+            assertEquals("rows", bridge.executeAction(CadActions.rectangularArray(0, 2, 1.0, 1.0)).error?.field)
+            assertEquals(4, hud().entityCount)
+        } finally {
+            bridge.close()
+        }
+        assertEquals("INVALID_HANDLE", bridge.executeAction(CadActions.selectAll()).error?.code)
+    }
+
+    /** 실제 저장 형식과 오류 코드로 확인하는 자동 저장 복구. */
+    @Test
+    fun recoversOrPreservesAutosave() {
+        val directory = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "autosave-test")
+        directory.deleteRecursively()
+        assertTrue(directory.mkdirs())
+        val file = File(directory, "autosave.dodo.json")
+        val bridge = checkNotNull(CadNativeBridge.create(2f))
+        fun recover(move: (Path, Path) -> Unit = { a, b -> Files.move(a, b) }) =
+            AutosaveRecovery(file, AtomicFile(file)::readFully, move = move).recover(bridge::importDocument)
+        try {
+            assertEquals(AutosaveOutcome.Missing, recover())
+            val document = checkNotNull(bridge.exportDocument())
+            file.writeBytes(document)
+            assertEquals(AutosaveOutcome.Restored, recover())
+
+            val newer = String(document).replaceFirst("\"version\": 1", "\"version\": 2").toByteArray()
+            file.writeBytes(newer)
+            assertEquals("새 버전은 손상이 아니다", AutosaveOutcome.Protected, recover())
+            assertArrayEquals(newer, file.readBytes())
+
+            val broken = document.copyOf(document.size / 2)
+            file.writeBytes(broken)
+            assertEquals(AutosaveOutcome.Protected, recover { _, _ -> throw IOException("모의") })
+            assertArrayEquals(broken, file.readBytes())
+            assertEquals(AutosaveOutcome.Quarantined, recover())
+            assertFalse(file.exists())
+            val kept = directory.listFiles()!!.single()
+            assertTrue(kept.name, kept.name.startsWith("autosave.dodo.json.corrupt-"))
+            assertArrayEquals(broken, kept.readBytes())
+            assertEquals("다시 실행하면 새로 시작한다", AutosaveOutcome.Missing, recover())
+            assertArrayEquals("실패해도 열려 있던 도면은 그대로다", document, bridge.exportDocument())
+        } finally {
+            bridge.close()
+            directory.deleteRecursively()
+        }
+    }
+
     /** 등록은 `JNI_OnLoad`가 이름과 시그니처까지 대조하므로, 로드에 성공하고 선언 수가 같으면 빠진 메서드가 없다. */
     @Test
     fun declaresEveryContractMethod() {
         val native = NativeBridge::class.java.declaredMethods.filter { Modifier.isNative(it.modifiers) }
-        assertEquals(28, native.size)
+        assertEquals(29, native.size)
     }
 }

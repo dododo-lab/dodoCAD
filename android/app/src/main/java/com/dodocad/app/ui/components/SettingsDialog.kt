@@ -278,7 +278,14 @@ fun SettingsDialog(
 
 /** 되돌릴 수 없는 동작을 묻는다. 키보드 초점은 취소에서 시작하고, 뒤로 가기와 창 밖 누르기도 취소다. */
 @Composable
-fun ConfirmDialog(title: String, message: String, confirm: String, onConfirm: () -> Unit, onCancel: () -> Unit) {
+fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirm: String,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    cancel: String = stringResource(R.string.cancel),
+) {
     val focus = remember { FocusRequester() }
     AlertDialog(
         onDismissRequest = onCancel,
@@ -289,7 +296,7 @@ fun ConfirmDialog(title: String, message: String, confirm: String, onConfirm: ()
         },
         dismissButton = {
             TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp).focusRequester(focus)) {
-                Text(stringResource(R.string.cancel))
+                Text(cancel)
             }
             LaunchedEffect(Unit) { focus.requestFocus() }
         },

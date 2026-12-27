@@ -305,3 +305,31 @@ fn dwg_import_survives_surface_lifecycle() {
     engine::destroy(f.handle);
     assert_eq!(import(&data)["error"]["code"], "INVALID_HANDLE");
 }
+
+/// v1.5의 범용 액션도 같은 봉투를 쓰고, 응답 직후 읽은 HUD에 결과가 있다.
+#[test]
+fn execute_action_follows_the_envelope() {
+    let f = Fixture::new();
+    let run = |text: &'static str| -> Value {
+        engine::request(f.handle, move |s| s.execute_action(text).map(engine::changed)).parse().unwrap()
+    };
+    let hud = || engine::hud_json(f.handle).parse::<Value>().unwrap();
+    let revision = hud()["data"]["docRevision"].clone();
+    for changed in [true, false] {
+        let v = run(r#"{"action":"selectAll"}"#);
+        assert_eq!((v["version"].as_i64(), v["ok"].as_bool(), v["error"].is_null()), (Some(1), Some(true), true));
+        assert_eq!(v["data"], serde_json::json!({"changed": changed}));
+        assert_eq!(hud()["revision"], v["revision"]);
+    }
+    assert!(hud()["data"]["selectionSummary"]["count"].as_u64().unwrap() > 1);
+    assert_eq!(hud()["data"]["docRevision"], revision);
+    let failed = run(r#"{"action":"rectangularArray","rows":0,"cols":2,"dx":1,"dy":1}"#);
+    assert!(failed["ok"] == false && failed["data"].is_null());
+    assert_eq!(
+        (failed["error"]["code"].as_str(), failed["error"]["field"].as_str()),
+        (Some("INVALID_DIMENSION"), Some("rows"))
+    );
+    assert_eq!(hud()["data"]["lastError"]["message"], failed["error"]["message"]);
+    engine::destroy(f.handle);
+    assert_eq!(run(r#"{"action":"selectAll"}"#)["error"]["code"], "INVALID_HANDLE");
+}

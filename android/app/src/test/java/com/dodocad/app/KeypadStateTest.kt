@@ -46,6 +46,9 @@ class KeypadStateTest {
         for (text in listOf("0", "-3", "1.2.3", "-", "1,2")) assertNull(text, vector.enter(text).submission())
         for (text in listOf("3", "3,", ",4", "1,2,3")) assertNull(text, vector.select(Absolute).enter(text).submission())
         assertNull(vector.select(Relative).submission())
+        // 모따기 거리는 0도 받고, 음수는 네이티브가 이유를 알리도록 보낸다.
+        for (text in listOf("0", "-3")) assertEquals(listOf(Length to text), vector.enter(text).submission(anyLength = true))
+        for (text in listOf("1.2.3", "-")) assertNull(text, vector.enter(text).submission(anyLength = true))
         assertEquals(listOf(Height to "18.00"), KeypadState.height("18.00").submission())
     }
 

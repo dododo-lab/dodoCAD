@@ -31,6 +31,7 @@ object CadIcons {
     val Settings = icon("M3 6H8M12 6H21M3 18H12M16 18H21M8 4H12V8H8ZM12 16H16V20H12ZM3 12H5M9 12H21M5 10H9V14H5Z")
     val Open = icon("M2 19V5H9L11 7H20V10M2 19L5 10H22L19 19Z")
     val Pdf = icon("M5 2h10l5 5v15H5ZM15 2v5h5M8 17v-6h2a1.5 1.5 0 0 1 0 3H8M14 11v6M14 11h3M14 14h2")
+    val Properties = icon("M5 4H19V20H5ZM9 9H15M9 13H15M9 17H12")
     val Collapse = icon("M9 5l7 7-7 7")
 
     private val tools: Map<CadTool, ImageVector> = mapOf(
@@ -48,7 +49,9 @@ object CadIcons {
         CadTool.Mirror to "M12 2v3M12 8v3M12 14v3M12 20v2M9 6v12H2ZM15 6v12h7Z",
         CadTool.Offset to "M2 2h20v20H2ZM7 7h10v10H7Z",
         CadTool.Trim to "M3 4l18 16M3 20L21 4M15 3v18",
+        CadTool.Extend to "M20 3V21M3 12H9M12 12H17M14 9L17 12L14 15",
         CadTool.Fillet to "M4 21V13Q4 4 13 4H21",
+        CadTool.Chamfer to "M4 21V12L12 4H21M4 8V4H8",
         CadTool.Delete to "M3 6h18M6 6l1 15h10l1-15M10 3h4M10 10v7m4-7v7",
         CadTool.Distance to "M3 5v14M21 5v14M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4",
         CadTool.Angle to "M21 20H3L17 3M13 20q0-6-4-7",

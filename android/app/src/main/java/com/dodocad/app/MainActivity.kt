@@ -27,14 +27,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -42,8 +45,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
@@ -77,21 +84,26 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dodocad.app.bridge.CadTool
+import com.dodocad.app.ui.components.ArrayDialog
 import com.dodocad.app.ui.components.BarButton
+import com.dodocad.app.ui.components.BarColor
 import com.dodocad.app.ui.components.BottomThumbToolbar
 import com.dodocad.app.ui.components.CadIcons
 import com.dodocad.app.ui.components.ConfirmDialog
@@ -104,11 +116,14 @@ import com.dodocad.app.ui.components.LayerSheet
 import com.dodocad.app.ui.components.PdfCaptureBar
 import com.dodocad.app.ui.components.PdfOptionActions
 import com.dodocad.app.ui.components.PrecisionHud
+import com.dodocad.app.ui.components.PropertiesActions
+import com.dodocad.app.ui.components.PropertiesSheet
 import com.dodocad.app.ui.components.SettingsDialog
 import com.dodocad.app.ui.components.TabletToolRail
 import com.dodocad.app.ui.components.TextInputDialog
 import com.dodocad.app.ui.components.TopBarActions
 import com.dodocad.app.ui.components.TopCadBar
+import com.dodocad.app.ui.components.focusFrame
 import com.dodocad.app.ui.input.CadShortcut
 import com.dodocad.app.ui.input.onShortcutKey
 import com.dodocad.app.ui.layout.WindowLayout
@@ -275,7 +290,7 @@ private fun CadScreen(viewModel: CadViewModel) {
             viewModel = viewModel,
             layout = layout,
             narrow = maxWidth < 420.dp,
-            sheetHeight = maxHeight * 0.55f,
+            windowHeight = maxHeight,
             actions = actions,
             snackbar = snackbar,
             inspectorFocus = inspectorFocus,
@@ -291,6 +306,28 @@ private fun CadScreen(viewModel: CadViewModel) {
             busy = state.placingText,
             onSubmit = viewModel::submitText,
             onCancel = viewModel::cancelText,
+        )
+    }
+
+    state.hud.selectionSummary?.takeIf { state.arrayOpen }?.let { summary ->
+        ArrayDialog(
+            summary = summary,
+            busy = state.acting,
+            error = state.arrayError,
+            onApply = viewModel::applyArray,
+            onEdit = viewModel::clearArrayError,
+            onClose = viewModel::closeArray,
+        )
+    }
+
+    if (state.confirmingDraft) {
+        ConfirmDialog(
+            title = stringResource(R.string.draft_title),
+            message = stringResource(R.string.draft_message),
+            confirm = stringResource(R.string.draft_discard),
+            cancel = stringResource(R.string.draft_keep),
+            onConfirm = viewModel::discardDraft,
+            onCancel = viewModel::keepDraft,
         )
     }
 
@@ -394,7 +431,7 @@ private fun CadWorkspace(
     viewModel: CadViewModel,
     layout: WindowLayout,
     narrow: Boolean,
-    sheetHeight: Dp,
+    windowHeight: Dp,
     actions: TopBarActions,
     snackbar: SnackbarHostState,
     inspectorFocus: FocusRequester,
@@ -411,7 +448,20 @@ private fun CadWorkspace(
         if (captured && !capturing) menuFocus.requestFocus()
         captured = capturing
     }
+    val density = LocalDensity.current
+    val keyboard = with(density) { WindowInsets.ime.getBottom(this).toDp() }
+    // 속성을 입력하는 동안에는 도구 막대를 접어 낮은 화면에서도 입력란과 적용 버튼에 자리를 준다.
+    val typing = state.panel == CadPanel.Properties && keyboard > 0.dp
+    val propertiesFocus = remember { FocusRequester() }
+    var shownPanel by remember { mutableStateOf(state.panel) }
+    LaunchedEffect(state.panel) {
+        // 닫은 속성 시트의 초점은 시트를 열었던 버튼이 돌려받는다. 넓은 태블릿과 3D에는 그 버튼이 없다.
+        val closed = shownPanel == CadPanel.Properties && state.panel == CadPanel.None
+        if (closed && !expanded && !state.hud.solid && !capturing) propertiesFocus.requestFocus()
+        shownPanel = state.panel
+    }
     val colors = MaterialTheme.colorScheme
+    val panelColor = if (state.panel == CadPanel.Properties) BarColor else colors.surfaceContainer
     val belowTopBar = if (expanded) {
         Modifier.windowInsetsPadding(barInsets.only(WindowInsetsSides.Top)).padding(top = layout.topBar)
     } else {
@@ -447,6 +497,7 @@ private fun CadWorkspace(
                     tablet = true,
                     actions.savePdfArea,
                     snackbar,
+                    propertiesFocus = null,
                     Modifier.windowInsetsPadding(barInsets.only(sides)),
                 )
             }
@@ -458,7 +509,7 @@ private fun CadWorkspace(
                 layout,
                 inspectorFocus,
                 Modifier
-                    .background(colors.surfaceContainer)
+                    .background(panelColor)
                     .windowInsetsPadding(barInsets.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
                     .width(width)
                     .fillMaxHeight()
@@ -483,7 +534,7 @@ private fun CadWorkspace(
         if (expanded) return@Column
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val inside = Modifier.windowInsetsPadding(barInsets.only(WindowInsetsSides.Horizontal))
-            CanvasControls(state, viewModel, layout.isTablet, actions.savePdfArea, snackbar, inside)
+            CanvasControls(state, viewModel, layout.isTablet, actions.savePdfArea, snackbar, propertiesFocus, inside)
             layout.panelWidth?.takeIf { open }?.let { width ->
                 if (layout.isTablet) {
                     // 패널 밖을 누르면 닫기만 하고 도면에는 전달하지 않는다.
@@ -507,18 +558,24 @@ private fun CadWorkspace(
                         .padding(12.dp)
                         .width(width)
                         .fillMaxHeight()
-                        .panelFrame(),
+                        .panelFrame(panelColor),
                 )
             }
         }
         if (open && layout.panelWidth == null) {
+            val aboveKeyboard = windowHeight - with(density) { barInsets.getTop(this).toDp() } - layout.topBar - keyboard
+            val sheetHeight = if (typing) minOf(windowHeight * SHEET_FRACTION, aboveKeyboard) else windowHeight * SHEET_FRACTION
             Panel(
                 state,
                 viewModel,
                 layout,
                 inspectorFocus,
-                Modifier.fillMaxWidth().heightIn(max = sheetHeight).panelFrame(),
+                Modifier.fillMaxWidth().heightIn(max = sheetHeight).panelFrame(panelColor),
             )
+        }
+        if (typing) {
+            Spacer(Modifier.windowInsetsPadding(barInsets.only(WindowInsetsSides.Bottom)))
+            return@Column
         }
         Surface(Modifier.fillMaxWidth(), color = colors.surface) {
             BottomThumbToolbar(
@@ -548,7 +605,11 @@ private fun Modifier.locked(locked: Boolean): Modifier = if (!locked) this else 
         }
     }
 
-/** PDF 캡처 막대, 도면 가장자리의 좌표 표시줄, 맞춤·입력 버튼, 알림과 태블릿의 3D 높이 막대. */
+/**
+ * PDF 캡처 막대, 도면 가장자리의 좌표 표시줄, 맞춤·입력 버튼, 알림과 태블릿의 3D 높이 막대.
+ *
+ * @param propertiesFocus 속성 버튼의 초점. 속성을 도크의 탭으로 여는 배치에서는 `null`이며 버튼도 없다.
+ */
 @Composable
 private fun CanvasControls(
     state: CadUiState,
@@ -556,6 +617,7 @@ private fun CanvasControls(
     tablet: Boolean,
     onSavePdf: () -> Unit,
     snackbar: SnackbarHostState,
+    propertiesFocus: FocusRequester?,
     modifier: Modifier,
 ) {
     val solid = state.hud.solid
@@ -576,6 +638,13 @@ private fun CanvasControls(
             if (!solid && !capturing) {
                 BarButton(CadIcons.Keypad, R.string.keypad, active = state.panel == CadPanel.Keypad) {
                     viewModel.togglePanel(CadPanel.Keypad)
+                }
+                if (propertiesFocus != null) {
+                    PropertiesButton(
+                        state.hud.selection.size,
+                        active = state.panel == CadPanel.Properties,
+                        Modifier.focusRequester(propertiesFocus),
+                    ) { viewModel.togglePanel(CadPanel.Properties) }
                 }
             }
         }
@@ -619,11 +688,36 @@ private fun CanvasControls(
 }
 
 @Composable
-private fun Modifier.panelFrame(): Modifier = this
-    .background(MaterialTheme.colorScheme.surfaceContainer, PanelShape)
+private fun propertiesLabel(selected: Int): String =
+    if (selected > 0) stringResource(R.string.properties_selected, selected) else stringResource(R.string.properties)
+
+/** 선택이 있음을 알리는 점. 개수는 접근성 이름이 읽는다. */
+@Composable
+private fun SelectionDot(modifier: Modifier = Modifier) =
+    Box(modifier.size(6.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+
+@Composable
+private fun PropertiesButton(selected: Int, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val description = propertiesLabel(selected)
+    IconButton(
+        onClick = onClick,
+        modifier = modifier.size(48.dp),
+        colors = IconButtonDefaults.iconButtonColors(contentColor = if (active) colors.primary else colors.onSurface),
+    ) {
+        Box(Modifier.size(28.dp), Alignment.Center) {
+            Icon(CadIcons.Properties, contentDescription = description, modifier = Modifier.size(22.dp))
+            if (selected > 0) SelectionDot(Modifier.align(Alignment.TopEnd))
+        }
+    }
+}
+
+@Composable
+private fun Modifier.panelFrame(color: Color): Modifier = this
+    .background(color, PanelShape)
     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, PanelShape)
 
-/** 레이어 또는 키패드 패널. 아래 도면으로 터치가 새지 않게 막는다. */
+/** 레이어, 속성 또는 키패드 패널. 아래 도면으로 터치가 새지 않게 막는다. */
 @Composable
 private fun Panel(
     state: CadUiState,
@@ -636,34 +730,66 @@ private fun Panel(
         modifier.consumePointers(),
     ) {
         val keypadTitle = if (state.hud.awaitingScale) R.string.scale_input else R.string.keypad
-        Row(
-            Modifier.fillMaxWidth().padding(start = if (layout.isTablet) 8.dp else 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (layout.isTablet) {
-                InspectorTabs(state.panel, viewModel::showPanel, Modifier.weight(1f))
-                BarButton(CadIcons.Collapse, R.string.inspector_collapse) {
-                    // 사라질 버튼 대신 인스펙터를 다시 열 버튼으로 초점을 옮긴다.
+        val collapse = @Composable {
+            BarButton(CadIcons.Collapse, R.string.inspector_collapse) {
+                // 사라질 버튼 대신 인스펙터를 다시 열 버튼으로 초점을 옮긴다.
+                viewModel.guardDraft {
                     inspectorFocus.requestFocus()
                     viewModel.closePanel()
                 }
+            }
+        }
+        // 큰 글꼴에서는 세 탭이 한 줄을 모두 쓰도록 접기를 위로 올린다.
+        val largeText = layout.isTablet && LocalDensity.current.fontScale >= LARGE_FONT_SCALE
+        if (largeText) Box(Modifier.align(Alignment.End).padding(end = 12.dp)) { collapse() }
+        Row(
+            Modifier.fillMaxWidth().padding(start = if (layout.isTablet) 12.dp else 16.dp, end = if (layout.isTablet) 12.dp else 0.dp),
+            horizontalArrangement = if (layout.isTablet) Arrangement.spacedBy(4.dp) else Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (layout.isTablet) {
+                InspectorTabs(state, viewModel::showPanel, Modifier.weight(1f))
+                if (!largeText) collapse()
             } else {
                 Text(
-                    stringResource(if (state.panel == CadPanel.Layers) R.string.layers else keypadTitle),
+                    stringResource(
+                        when (state.panel) {
+                            CadPanel.Layers -> R.string.layers
+                            CadPanel.Properties -> R.string.properties
+                            CadPanel.Keypad, CadPanel.None -> keypadTitle
+                        },
+                    ),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 BarButton(CadIcons.Close, R.string.close, onClick = viewModel::closePanel)
             }
         }
-        if (state.panel == CadPanel.Layers) {
-            val actions = remember(viewModel) {
-                LayerActions(viewModel::setLayer, viewModel::addLayer, viewModel::deleteLayer)
+        when (state.panel) {
+            CadPanel.Layers -> {
+                val actions = remember(viewModel) {
+                    LayerActions(viewModel::setLayer, viewModel::addLayer, viewModel::deleteLayer)
+                }
+                LayerSheet(state.layers, actions, Modifier.weight(1f, fill = false))
             }
-            LayerSheet(state.layers, actions, Modifier.weight(1f, fill = false))
-        } else {
-            DimensionKeypad(
+
+            CadPanel.Properties -> {
+                val actions = remember(viewModel) {
+                    PropertiesActions(
+                        selectAll = viewModel::selectAll,
+                        clearSelection = viewModel::clearSelection,
+                        setLayer = viewModel::setEntityLayer,
+                        setConstruction = viewModel::setEntityConstruction,
+                        edit = viewModel::editProperty,
+                        apply = viewModel::updateEntity,
+                        openArray = viewModel::openArray,
+                        typing = viewModel::setTyping,
+                    )
+                }
+                PropertiesSheet(state, actions, Modifier.weight(1f, fill = false))
+            }
+
+            CadPanel.Keypad, CadPanel.None -> DimensionKeypad(
                 state.keypad,
                 state.keypadInvalid,
                 onKey = viewModel::pressKeypad,
@@ -675,28 +801,48 @@ private fun Panel(
     }
 }
 
-/** 태블릿 인스펙터의 레이어 ↔ 키패드 전환. */
+/** 하단 시트가 차지할 수 있는 창 높이의 비율. */
+private const val SHEET_FRACTION = 0.55f
+private const val LARGE_FONT_SCALE = 1.3f
+private val TABS = listOf(
+    CadPanel.Layers to R.string.layers,
+    CadPanel.Properties to R.string.properties,
+    CadPanel.Keypad to R.string.inspector_keypad,
+)
+
+/** 태블릿 인스펙터의 레이어 | 속성 | 키패드 전환. 3D에서는 속성을 쓰지 않는다. */
 @Composable
-private fun InspectorTabs(panel: CadPanel, onSelect: (CadPanel) -> Unit, modifier: Modifier) {
+private fun InspectorTabs(state: CadUiState, onSelect: (CadPanel) -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     Row(modifier.selectableGroup().padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
-        for ((tab, label) in listOf(CadPanel.Layers to R.string.layers, CadPanel.Keypad to R.string.inspector_keypad)) {
-            val selected = tab == panel
-            Box(
+        for ((tab, label) in TABS) {
+            val selected = tab == state.panel
+            val properties = tab == CadPanel.Properties
+            val enabled = !properties || !state.hud.solid
+            val count = if (properties) state.hud.selection.size else 0
+            val description = if (properties) propertiesLabel(count) else stringResource(label)
+            Row(
                 modifier = Modifier
                     .weight(1f)
+                    .alpha(if (enabled) 1f else 0.45f)
                     .heightIn(min = 48.dp)
+                    .focusFrame(KeyShape)
                     .clip(KeyShape)
                     .background(if (selected) colors.primaryContainer else Color.Transparent)
-                    .selectable(selected = selected, role = Role.Tab) { onSelect(tab) },
-                contentAlignment = Alignment.Center,
+                    .selectable(selected = selected, enabled = enabled, role = Role.Tab) { onSelect(tab) }
+                    .semantics { contentDescription = description },
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     stringResource(label),
+                    // 보이는 글자 대신 선택 수까지 담은 이름을 읽는다.
+                    Modifier.weight(1f, fill = false).clearAndSetSemantics {},
                     style = MaterialTheme.typography.titleMedium,
                     color = if (selected) colors.onPrimaryContainer else colors.onSurface,
-                    maxLines = 1,
+                    textAlign = TextAlign.Center,
                 )
+                if (count > 0) SelectionDot()
             }
         }
     }

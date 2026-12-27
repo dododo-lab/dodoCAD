@@ -31,12 +31,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -48,8 +50,8 @@ import com.dodocad.app.ui.theme.PanelShape
 
 /** 문자 입력창의 초안. 화면과 분리해 단위 테스트한다. */
 data class TextDraft(val content: String, val height: String, val rotation: String) {
-    val heightMm: Double? get() = number(height)?.takeIf { it > 0 }
-    val rotationDeg: Double? get() = number(rotation)
+    val heightMm: Double? get() = height.toFiniteOrNull()?.takeIf { it > 0 }
+    val rotationDeg: Double? get() = rotation.toFiniteOrNull()
 
     /** 처음으로 잘못된 항목. 이름은 네이티브 오류의 `field`와 같다. */
     val invalidField: String?
@@ -64,10 +66,6 @@ data class TextDraft(val content: String, val height: String, val rotation: Stri
         const val FIELD_CONTENT = "content"
         const val FIELD_HEIGHT = "heightMm"
         const val FIELD_ROTATION = "rotationDeg"
-
-        /** 소수점으로 쉼표를 내는 키보드도 받아들인다. */
-        private fun number(text: String): Double? =
-            text.trim().replace(',', '.').replace('−', '-').toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 }
 
@@ -168,6 +166,8 @@ internal fun CadDialog(
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
     confirmEnabled: Boolean = true,
+    maxWidth: Dp = 420.dp,
+    container: Color = MaterialTheme.colorScheme.surfaceContainer,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(
@@ -181,9 +181,10 @@ internal fun CadDialog(
     ) {
         Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp), Alignment.Center) {
             Surface(
-                modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+                modifier = Modifier.widthIn(max = maxWidth).fillMaxWidth(),
                 shape = PanelShape,
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                color = container,
+                contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()).padding(16.dp),

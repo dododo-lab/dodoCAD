@@ -4,11 +4,14 @@ import androidx.annotation.StringRes
 import com.dodocad.app.R
 import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.DimensionField
+import com.dodocad.app.bridge.EntityKind
 import com.dodocad.app.bridge.HudState
 import com.dodocad.app.bridge.SnapKind
+import com.dodocad.app.viewmodel.ArrayField
 import com.dodocad.app.viewmodel.PdfColorMode
 import com.dodocad.app.viewmodel.PdfExportScope
 import com.dodocad.app.viewmodel.PdfOrientation
+import com.dodocad.app.viewmodel.PropertyField
 import java.util.Locale
 
 @get:StringRes
@@ -28,7 +31,9 @@ val CadTool.label: Int
         CadTool.Mirror -> R.string.tool_mirror
         CadTool.Offset -> R.string.tool_offset
         CadTool.Trim -> R.string.tool_trim
+        CadTool.Extend -> R.string.tool_extend
         CadTool.Fillet -> R.string.tool_fillet
+        CadTool.Chamfer -> R.string.tool_chamfer
         CadTool.Delete -> R.string.tool_delete
         CadTool.Distance -> R.string.tool_distance
         CadTool.Angle -> R.string.tool_angle
@@ -110,6 +115,52 @@ val PdfOrientation.state: Int
         PdfOrientation.Portrait -> R.string.pdf_summary_portrait
     }
 
+@get:StringRes
+val EntityKind.label: Int
+    get() = when (this) {
+        EntityKind.Line -> R.string.kind_line
+        EntityKind.Circle -> R.string.tool_circle
+        EntityKind.Rectangle -> R.string.tool_rectangle
+        EntityKind.Arc -> R.string.tool_arc
+        EntityKind.Polyline -> R.string.tool_polyline
+        EntityKind.Text -> R.string.tool_text
+        EntityKind.Dimension -> R.string.kind_dimension
+    }
+
+@get:StringRes
+val PropertyField.label: Int
+    get() = when (this) {
+        PropertyField.Length -> R.string.property_length
+        PropertyField.Angle -> R.string.property_angle
+        PropertyField.Radius -> R.string.property_radius
+        PropertyField.Width -> R.string.property_width
+        PropertyField.Height -> R.string.property_height
+        PropertyField.Rotation -> R.string.property_rotation
+        PropertyField.Content -> R.string.text_content
+    }
+
+/** 입력이 잘못됐을 때의 이유. */
+@get:StringRes
+val PropertyField.problem: Int
+    get() = when {
+        this == PropertyField.Content -> R.string.text_content_empty
+        positive -> R.string.property_positive
+        else -> R.string.property_number
+    }
+
+@get:StringRes
+val ArrayField.label: Int
+    get() = when (this) {
+        ArrayField.Rows -> R.string.array_rows
+        ArrayField.Cols -> R.string.array_cols
+        ArrayField.Dx -> R.string.array_dx
+        ArrayField.Dy -> R.string.array_dy
+        ArrayField.Cx -> R.string.array_cx
+        ArrayField.Cy -> R.string.array_cy
+        ArrayField.Count -> R.string.array_count
+        ArrayField.Angle -> R.string.array_angle
+    }
+
 /** 여러 단계를 거치는 도구의 다음 동작 안내. */
 @get:StringRes
 val HudState.guide: Int?
@@ -127,6 +178,8 @@ val HudState.guide: Int?
             else -> R.string.guide_mirror_second
         }
 
+        CadTool.Extend -> R.string.guide_extend
+        CadTool.Chamfer -> if (pending) R.string.guide_chamfer_second else R.string.guide_chamfer_first
         else -> null
     }
 
@@ -139,6 +192,13 @@ fun Double.mm(decimals: Int = 2): String {
     // 0으로 반올림된 음수에 부호만 남지 않게 한다.
     return if (text.none { it in '1'..'9' }) text.removePrefix("-") else text
 }
+
+/** 입력란에 처음 보일 값. 소수 여섯째 자리까지만 적고 남는 0은 뺀다. */
+fun Double.editable(): String = mm(6).trimEnd('0').trimEnd('.')
+
+/** 사람이 적은 수. 소수점으로 쉼표를 내는 키보드도 받아들인다. */
+fun String.toFiniteOrNull(): Double? =
+    trim().replace(',', '.').replace('−', '-').toDoubleOrNull()?.takeIf(Double::isFinite)
 
 /** 소수 첫째 자리까지 적은 배율(px/mm). 0으로 보일 만큼 작으면 따로 적고, 값을 모르면 `null`이다. */
 fun Double.zoomText(): String? = when {

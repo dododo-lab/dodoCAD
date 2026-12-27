@@ -90,7 +90,7 @@ fun PrecisionHud(hud: HudState, decimals: Int, onInput: () -> Unit, modifier: Mo
                     stringResource(it),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.primary,
-                    maxLines = 1,
+                    maxLines = 2,
                 )
             }
             FlowRow(

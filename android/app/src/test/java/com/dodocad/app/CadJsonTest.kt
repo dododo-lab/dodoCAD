@@ -5,10 +5,13 @@ import com.dodocad.app.bridge.CadPointer
 import com.dodocad.app.bridge.CadTextPrompt
 import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.CadTouchEvent
+import com.dodocad.app.bridge.EntityDetails
+import com.dodocad.app.bridge.EntityKind
 import com.dodocad.app.bridge.LayerInfo
 import com.dodocad.app.bridge.LayerState
 import com.dodocad.app.bridge.PdfDraftSize
 import com.dodocad.app.bridge.PdfRegion
+import com.dodocad.app.bridge.SelectionBounds
 import com.dodocad.app.bridge.SnapKind
 import com.dodocad.app.ui.components.guide
 import com.dodocad.app.ui.components.zoomText
@@ -46,6 +49,7 @@ class CadJsonTest {
         assertNull(hud.pdfDraftSize)
         assertEquals(0.0, hud.zoomPxPerMm, 0.0)
         assertEquals(0, hud.entityCount)
+        assertNull(hud.selectionSummary)
     }
 
     @Test
@@ -118,7 +122,9 @@ class CadJsonTest {
         val rotate = edit.indexOf(CadTool.Rotate)
         assertEquals(listOf(CadTool.Scale, CadTool.Mirror), edit.subList(rotate + 1, rotate + 3))
         for (tool in CadTool.entries) assertEquals(tool, CadTool.of(tool.id))
-        assertEquals(24, CadTool.entries.size)
+        val trim = edit.indexOf(CadTool.Trim)
+        assertEquals(listOf(CadTool.Extend, CadTool.Fillet, CadTool.Chamfer, CadTool.Delete), edit.subList(trim + 1, edit.size))
+        assertEquals(26, CadTool.entries.size)
         assertTrue("영역 지정은 파일 메뉴에만 있다", ToolTab.entries.none { CadTool.PdfArea in it.tools })
     }
 
@@ -198,6 +204,86 @@ class CadJsonTest {
         }
         for (bad in listOf("2.5", "2147483648", "9223372036854775807", "1e30")) {
             assertEquals(bad, 0, hud("line", """"selection":[],"dimension":null,"entityCount":$bad""").entityCount)
+        }
+    }
+
+    private fun summary(entity: String, layer: String = "2", construction: String = "false", counts: String = "{\"line\":1}") =
+        hud(
+            "select",
+            """"selection":[7],"dimension":null,"selectionSummary":{"count":1,"counts":$counts,
+            "bounds":{"minX":10,"minY":20,"maxX":90,"maxY":30,"widthMm":80,"heightMm":10},
+            "layerId":$layer,"construction":$construction,"entity":$entity}""",
+        ).selectionSummary
+
+    /** 계약의 일곱 종류를 필드까지 읽는다. */
+    @Test
+    fun parsesSelectionSummaryOfEveryKind() {
+        val cases = mapOf(
+            """"kind":"line","lengthMm":80,"angleDeg":30.5""" to EntityDetails.Line(7, 80.0, 30.5),
+            """"kind":"circle","radiusMm":5,"circumferenceMm":31.4,"areaMm2":78.5""" to EntityDetails.Circle(7, 5.0, 31.4, 78.5),
+            """"kind":"rectangle","widthMm":8,"heightMm":4,"rotationDeg":-90,"areaMm2":32""" to
+                EntityDetails.Rectangle(7, 8.0, 4.0, -90.0, 32.0),
+            """"kind":"arc","radiusMm":10,"sweepDeg":180,"arcLengthMm":31.4""" to EntityDetails.Arc(7, 10.0, 180.0, 31.4),
+            """"kind":"polyline","vertexCount":3,"closed":false,"lengthMm":20,"areaMm2":null""" to
+                EntityDetails.Polyline(7, 3, false, 20.0, null),
+            """"kind":"polyline","vertexCount":4,"closed":true,"lengthMm":20,"areaMm2":25""" to
+                EntityDetails.Polyline(7, 4, true, 20.0, 25.0),
+            """"kind":"text","content":"첫째\n\"둘째\"","heightMm":5,"rotationDeg":0""" to
+                EntityDetails.Text(7, "첫째\n\"둘째\"", 5.0, 0.0),
+            """"kind":"dimension","dimensionKind":"radius","displayValue":"R7.00"""" to
+                EntityDetails.Dimension(7, "radius", "R7.00"),
+        )
+        for ((json, expected) in cases) {
+            val parsed = summary("{\"id\":7,$json}")!!
+            assertEquals(expected, parsed.entity)
+            assertEquals(expected.kind, parsed.entity?.kind)
+        }
+        assertEquals(EntityKind.entries.toSet(), cases.values.map { it.kind }.toSet())
+        val bounds = summary("null")!!.bounds
+        assertEquals(SelectionBounds(10.0, 20.0, 90.0, 30.0, 80.0, 10.0), bounds)
+        assertEquals(50.0 to 25.0, bounds.centerX to bounds.centerY)
+    }
+
+    /** 혼합(`null`)과 거짓을 구분하고, 레이어와 보조선은 따로 혼합일 수 있다. */
+    @Test
+    fun mixedSummaryIsNotFalse() {
+        val mixed = summary("null", layer = "null", construction = "null", counts = """{"circle":1,"line":2}""")!!
+        assertNull(mixed.layerId)
+        assertNull(mixed.construction)
+        assertNull(mixed.entity)
+        assertEquals(listOf(EntityKind.Line to 2, EntityKind.Circle to 1), mixed.counts.toList())
+        val half = summary("null", layer = "null", construction = "false")!!
+        assertNull(half.layerId)
+        assertEquals(false, half.construction)
+        assertEquals(2L to true, summary("null", construction = "true")!!.run { layerId to construction })
+    }
+
+    @Test
+    fun badSummaryIsDroppedAlone() {
+        for (bad in listOf("null", "3", "{}", "[]", """{"count":1}""")) {
+            val hud = hud("line", """"selection":[4],"dimension":null,"selectionSummary":$bad""")
+            assertNull(bad, hud.selectionSummary)
+            assertEquals(listOf(4L), hud.selection)
+        }
+        assertNull("모르는 종류는 치수만 비운다", summary("""{"id":7,"kind":"spline"}""")!!.entity)
+        assertNull(summary("""{"id":7,"kind":"line","lengthMm":"80","angleDeg":null}"""))
+    }
+
+    @Test
+    fun guidesEditTools() {
+        fun guide(tool: String, pending: Boolean) = hud(tool, """"selection":[],"dimension":null,"pending":$pending""").guide
+        assertEquals(R.string.guide_extend, guide("extend", false))
+        assertEquals(R.string.guide_chamfer_first, guide("chamfer", false))
+        assertEquals(R.string.guide_chamfer_second, guide("chamfer", true))
+    }
+
+    @Test
+    fun navigationMatchesNativeRule() {
+        fun event(buttons: Int, vararg tools: String) =
+            CadTouchEvent("move", -1, 1, tools.mapIndexed { i, tool -> CadPointer(i, tool, 0f, 0f, 1f) }, buttonState = buttons)
+        for (e in listOf(event(0, "finger", "finger"), event(0x02, "mouse"), event(0x20, "stylus"))) assertTrue("$e", e.navigates)
+        for (e in listOf(event(0, "finger"), event(0x01, "mouse"), event(0, "stylus", "finger"), event(0x02, "finger"))) {
+            assertFalse("$e", e.navigates)
         }
     }
 

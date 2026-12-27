@@ -1020,7 +1020,7 @@ const REGION: [f64; 6] = [-60.0, -40.0, 60.0, 40.0, 120.0, 80.0];
 
 #[test]
 fn every_tool_name_round_trips() {
-    assert_eq!(Tool::ALL.len(), 24);
+    assert_eq!(Tool::ALL.len(), 26);
     for (tool, name) in Tool::ALL {
         assert_eq!((Tool::parse(name), tool.name()), (Some(tool), name));
     }
@@ -1376,4 +1376,446 @@ fn pdf_options_replace_warnings_only_on_success() {
     empty["region"] = json!({"minX": 500, "minY": 500, "maxX": 600, "maxY": 600});
     export_with(&mut ui, &empty).unwrap();
     assert!(ui.s.warnings().is_empty());
+}
+
+// ── v0.8: 연장·모따기·속성·배열 ─────────────────────────────────
+
+fn act(ui: &mut Ui, request: Value) -> Result<bool, ApiError> {
+    let result = ui.s.execute_action(&request.to_string());
+    let _ = ui.s.finish(result.as_ref().map(|_| ()).map_err(Clone::clone));
+    result
+}
+
+fn doc_with(geometry: Vec<Geometry>) -> Ui {
+    let mut ed = dodo_core::Editor::default();
+    ed.execute(dodo_core::Command::Draw { layer: None, geometry }).unwrap();
+    let mut ui = Ui::new();
+    ui.s.import_document(&json_io::save(ed.doc()).unwrap()).unwrap();
+    ui
+}
+
+fn segment(a: (f64, f64), b: (f64, f64)) -> Geometry {
+    Geometry::Line { a: Vec2::new(a.0, a.1), b: Vec2::new(b.0, b.1) }
+}
+
+/// 일곱 종류를 하나씩. ID는 1부터 순서대로다.
+fn every_kind() -> Vec<Geometry> {
+    use dodo_core::{DimensionKind, PolyVertex};
+    let v = Vec2::new;
+    vec![
+        segment((10.0, 20.0), (90.0, 20.0)),
+        Geometry::Circle { center: v(0.0, 0.0), radius: 5.0 },
+        Geometry::Rectangle { center: v(50.0, 60.0), width: 20.0, height: 10.0, rotation: std::f64::consts::FRAC_PI_2 },
+        Geometry::Arc { center: v(-40.0, 0.0), radius: 10.0, start: 0.0, sweep: std::f64::consts::PI },
+        Geometry::Polyline {
+            vertices: vec![PolyVertex::new(0.0, -50.0, 0.0), PolyVertex::new(20.0, -50.0, 1.0)],
+            closed: true,
+        },
+        Geometry::Text { position: v(0.0, 80.0), height: 4.0, rotation: 0.5, content: "첫째\n둘째".into() },
+        Geometry::Dimension {
+            dimension: DimensionKind::Linear { a: v(0.0, 0.0), b: v(30.0, 40.0), offset: 5.0 },
+            text: Some("약 50".into()),
+        },
+    ]
+}
+
+/// 하나만 남기고 고른다. 화면의 탭과 달리 겹친 형상에 영향받지 않는다.
+fn only(geometry: Geometry) -> Ui {
+    let mut ui = doc_with(vec![geometry]);
+    assert_eq!(act(&mut ui, json!({"action": "selectAll"})), Ok(true));
+    ui
+}
+
+fn summary(ui: &Ui) -> Value {
+    ui.s.hud()["selectionSummary"].clone()
+}
+
+fn near(v: &Value, expected: f64) {
+    assert!((v.as_f64().unwrap_or(f64::NAN) - expected).abs() < 1e-9, "{v} != {expected}");
+}
+
+fn edit_overlay(ui: &mut Ui) -> dodo_render::Overlay {
+    ui.s.with_frame(|f| match f {
+        dodo_render::Frame::Plan(s) => s.overlay.clone(),
+        _ => panic!("2D가 아님"),
+    })
+}
+
+#[test]
+fn extend_tool_previews_and_commits() {
+    let mut ui = doc_with(vec![segment((0.0, 0.0), (20.0, 0.0)), segment((50.0, -20.0), (50.0, 20.0))]);
+    ui.tool("extend");
+    let hover = [pointer(1, "mouse", ui.px(19.0, 0.0))];
+    let revision = ui.s.hud()["docRevision"].clone();
+    ui.send("hover", -1, &hover).unwrap();
+    let o = edit_overlay(&mut ui);
+    assert_eq!((o.extension, o.markers), (vec![segment((20.0, 0.0), (50.0, 0.0))], vec![Vec2::new(50.0, 0.0)]));
+    assert_eq!(ui.s.hud()["docRevision"], revision, "미리보기는 문서를 바꾸지 않는다");
+    // 벗어나거나 취소하면 지운다.
+    let away = [pointer(1, "mouse", ui.px(20.0, 60.0))];
+    ui.send("hover", -1, &away).unwrap();
+    assert!(edit_overlay(&mut ui).extension.is_empty());
+    let finger = [pointer(0, "finger", ui.px(19.0, 0.0) + Vec2::new(0.0, OFFSET))];
+    ui.send("down", 0, &finger).unwrap();
+    assert_eq!(edit_overlay(&mut ui).extension.len(), 1, "누르고 있는 동안에도 보인다");
+    ui.send("cancel", -1, &finger).unwrap();
+    assert!(edit_overlay(&mut ui).extension.is_empty());
+
+    ui.tap(19.0, 0.0).unwrap();
+    close(line(ui.s.doc().entity(1).unwrap().geometry.clone()).1, 50.0, 0.0);
+    let hud = ui.s.hud();
+    assert_eq!(
+        (&hud["tool"], &hud["pending"], &hud["haptic"]["kind"]),
+        (&json!("extend"), &json!(false), &json!("confirm"))
+    );
+    assert_eq!(ui.tap(48.0, 0.0).unwrap_err().message, "연장할 방향에 경계가 없습니다");
+    ui.s.undo().unwrap();
+    close(line(ui.s.doc().entity(1).unwrap().geometry.clone()).1, 20.0, 0.0);
+}
+
+#[test]
+fn chamfer_tool_keeps_first_pick_on_failure() {
+    let circle = Geometry::Circle { center: Vec2::new(0.0, 80.0), radius: 5.0 };
+    let mut ui = doc_with(vec![segment((0.0, 0.0), (40.0, 0.0)), segment((0.0, 0.0), (0.0, 40.0)), circle]);
+    ui.tool("chamfer");
+    assert_eq!(ui.s.hud()["dimension"], json!({"field": "length", "value": "5"}), "기본 거리");
+    assert_eq!(ui.tap(5.0, 80.0).unwrap_err().code, ErrorCode::InvalidDimension);
+    assert_eq!(ui.s.hud()["pending"], false);
+    let negative = ui.submit("length", "-1").unwrap_err();
+    assert_eq!(
+        (negative.message.as_str(), negative.field.as_deref()),
+        ("모따기 거리는 0 이상이어야 합니다", Some("length"))
+    );
+    ui.submit("length", "60").unwrap();
+    ui.tap(30.0, 0.0).unwrap();
+    assert_eq!(ui.tap(0.0, 30.0).unwrap_err().message, "선 길이보다 짧은 거리를 입력하세요");
+    assert!(ui.tap(30.0, 0.0).is_err(), "같은 선은 거절한다");
+    assert_eq!(ui.s.hud()["pending"], true, "첫 선택을 유지한다");
+    ui.submit("length", "10").unwrap();
+    let hover = [pointer(1, "mouse", ui.px(0.0, 30.0))];
+    ui.send("hover", -1, &hover).unwrap();
+    let o = edit_overlay(&mut ui);
+    assert_eq!(o.markers, [Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0)]);
+    assert_eq!(o.preview.last(), Some(&segment((10.0, 0.0), (0.0, 10.0))));
+    ui.tap(0.0, 30.0).unwrap();
+    assert_eq!(ui.last(), segment((10.0, 0.0), (0.0, 10.0)));
+    assert_eq!(ui.s.hud()["pending"], false);
+    ui.s.undo().unwrap();
+
+    // 0은 모따기에서만 받는다.
+    ui.tool("chamfer");
+    ui.submit("length", "0").unwrap();
+    ui.tap(30.0, 0.0).unwrap();
+    ui.tool("chamfer");
+    assert_eq!(ui.s.hud()["pending"], false, "다시 고르면 진행 중인 선택을 취소한다");
+    for tool in ["fillet", "offset", "line"] {
+        ui.tool(tool);
+        assert_eq!(ui.submit("length", "0").unwrap_err().message, "길이는 양수여야 합니다", "{tool}");
+    }
+    // 거리를 정하지 않으면 5mm다.
+    ui.tool("chamfer");
+    ui.tap(30.0, 0.0).unwrap();
+    ui.tap(0.0, 30.0).unwrap();
+    assert_eq!(ui.last(), segment((5.0, 0.0), (0.0, 5.0)));
+}
+
+#[test]
+fn select_all_is_not_an_edit() {
+    let mut ui = Ui::new();
+    let all = ui.count();
+    ui.s.toggle_layer(2, "locked", true).unwrap();
+    ui.s.toggle_layer(3, "visible", false).unwrap();
+    let editable = ui.s.doc().entities().filter(|e| ui.s.doc().is_editable(e)).count();
+    assert!(editable > 0 && editable < all);
+    ui.tool("line");
+    ui.submit("absolute", "0,0").unwrap();
+    let revision = ui.s.hud()["docRevision"].clone();
+    assert_eq!(act(&mut ui, json!({"action": "selectAll"})), Ok(true));
+    let hud = ui.s.hud();
+    assert_eq!(hud["selection"].as_array().unwrap().len(), editable);
+    assert_eq!((&hud["docRevision"], &hud["pending"], &hud["tool"]), (&revision, &json!(false), &json!("select")));
+    assert_eq!(hud["selectionSummary"]["count"], editable);
+    assert_eq!(act(&mut ui, json!({"action": "selectAll"})), Ok(false), "이미 모두 골랐다");
+    assert_eq!(act(&mut ui, json!({"action": "clearSelection"})), Ok(true));
+    assert_eq!(act(&mut ui, json!({"action": "clearSelection"})), Ok(false));
+    assert!(summary(&ui).is_null());
+    assert_eq!(ui.s.hud()["docRevision"], revision);
+    let mut blank = Ui::blank();
+    assert_eq!(act(&mut blank, json!({"action": "selectAll"})), Ok(false));
+}
+
+#[test]
+fn bulk_actions_change_layer_and_construction() {
+    let square = |x: f64| Geometry::rect_from_corners(Vec2::new(x, 0.0), Vec2::new(x + 10.0, 10.0));
+    let mut ui = doc_with(vec![square(0.0), square(20.0)]);
+    let whole = ui.s.export_stl().unwrap().len();
+    act(&mut ui, json!({"action": "selectAll"})).unwrap();
+    let layer = |id: u64| json!({"action": "setEntityLayer", "layerId": id});
+    let aux = |on: bool| json!({"action": "setEntityConstruction", "construction": on});
+    assert_eq!(act(&mut ui, layer(2)), Ok(true));
+    assert_eq!((&summary(&ui)["layerId"], ui.s.layers()["activeId"].as_u64()), (&json!(2), Some(1)));
+    let revision = ui.s.hud()["docRevision"].clone();
+    assert_eq!(act(&mut ui, layer(2)), Ok(false));
+    assert_eq!(ui.s.hud()["docRevision"], revision);
+
+    // 보조선은 단면에서 빠지고, 되돌리면 다시 들어온다.
+    assert_eq!(act(&mut ui, aux(true)), Ok(true));
+    assert_eq!(summary(&ui)["construction"], true);
+    assert_eq!(ui.s.export_stl().unwrap_err().code, ErrorCode::InvalidProfile);
+    assert_eq!(act(&mut ui, aux(true)), Ok(false));
+    assert_eq!(act(&mut ui, aux(false)), Ok(true));
+    assert_eq!(ui.s.export_stl().unwrap().len(), whole);
+
+    ui.s.toggle_layer(5, "locked", true).unwrap();
+    ui.s.toggle_layer(6, "visible", false).unwrap();
+    let locked = act(&mut ui, layer(5)).unwrap_err();
+    assert_eq!((locked.code, locked.message.as_str()), (ErrorCode::LayerLocked, "잠긴 레이어는 변경할 수 없습니다"));
+    for id in [6, 77] {
+        let e = act(&mut ui, layer(id)).unwrap_err();
+        assert_eq!((e.code, e.field.as_deref()), (ErrorCode::NotFound, Some("layerId")));
+    }
+    assert_eq!(summary(&ui)["layerId"], 2);
+}
+
+#[test]
+fn update_entity_edits_four_kinds_in_place() {
+    let v = Vec2::new;
+    let kinds = every_kind();
+    let update = |mut fields: Value| {
+        fields["action"] = json!("updateEntity");
+        fields["id"] = json!(1);
+        fields
+    };
+    let mut ui = only(kinds[0].clone());
+    assert_eq!(act(&mut ui, update(json!({"kind": "line", "lengthMm": 40, "angleDeg": 90}))), Ok(true));
+    let (a, b) = line(ui.last());
+    assert_eq!(a, v(10.0, 20.0));
+    close(b, 10.0, 60.0);
+    let mut ui = only(kinds[1].clone());
+    assert_eq!(act(&mut ui, update(json!({"kind": "circle", "radiusMm": 7.5}))), Ok(true));
+    assert_eq!(ui.last(), Geometry::Circle { center: v(0.0, 0.0), radius: 7.5 });
+    let mut ui = only(kinds[2].clone());
+    let request = update(json!({"kind": "rectangle", "widthMm": 30, "heightMm": 12, "rotationDeg": 180}));
+    assert_eq!(act(&mut ui, request), Ok(true));
+    let expected =
+        Geometry::Rectangle { center: v(50.0, 60.0), width: 30.0, height: 12.0, rotation: std::f64::consts::PI };
+    assert_eq!(ui.last(), expected);
+    let mut ui = only(kinds[5].clone());
+    let request = update(json!({"kind": "text", "content": "가\r\n\"나\"", "heightMm": 6, "rotationDeg": 0}));
+    assert_eq!(act(&mut ui, request), Ok(true));
+    let expected =
+        Geometry::Text { position: v(0.0, 80.0), height: 6.0, rotation: 0.0, content: "가\n\"나\"".into() };
+    assert_eq!(ui.last(), expected);
+    assert_eq!(summary(&ui)["count"], 1, "선택을 유지한다");
+    ui.s.undo().unwrap();
+    assert_eq!(ui.last(), kinds[5]);
+}
+
+/// HUD로 받은 값을 그대로 돌려보내면 단위 변환 오차로도 도면이 바뀌지 않는다.
+#[test]
+fn unchanged_values_leave_no_history() {
+    let tilted = segment((0.1, 0.2), (3.7, -9.3));
+    let keys = [("line", 2), ("circle", 1), ("rectangle", 3), ("text", 3)];
+    for g in every_kind().into_iter().chain([tilted]) {
+        let mut ui = only(g.clone());
+        let mut entity = summary(&ui)["entity"].clone();
+        let Some((_, fields)) = keys.iter().find(|(k, _)| entity["kind"] == *k) else { continue };
+        let map = entity.as_object_mut().unwrap();
+        map.retain(|k, _| !["areaMm2", "circumferenceMm"].contains(&k.as_str()));
+        map.insert("action".into(), json!("updateEntity"));
+        assert_eq!(map.len(), fields + 3);
+        let revision = ui.s.hud()["docRevision"].clone();
+        assert_eq!(act(&mut ui, entity), Ok(false), "{g:?}");
+        assert_eq!((ui.last(), &ui.s.hud()["docRevision"]), (g, &revision));
+    }
+}
+
+#[test]
+fn array_actions_copy_the_selection() {
+    let mut ui = only(Geometry::Circle { center: Vec2::new(30.0, 0.0), radius: 2.0 });
+    let rect =
+        |rows: u64, cols: u64| json!({"action": "rectangularArray", "rows": rows, "cols": cols, "dx": 20, "dy": -20});
+    let polar = |count: u64, degrees: f64| json!({"action": "polarArray", "cx": 0, "cy": 0, "count": count, "angleDeg": degrees, "rotateItems": true});
+    let center = |ui: &Ui| circle(ui).0;
+    assert_eq!(act(&mut ui, rect(2, 3)), Ok(true));
+    assert_eq!((ui.count(), &ui.s.hud()["selection"]), (6, &json!([1])));
+    close(center(&ui), 70.0, -20.0);
+    ui.s.undo().unwrap();
+    assert_eq!(act(&mut ui, polar(6, 360.0)), Ok(true));
+    assert_eq!(ui.count(), 6);
+    ui.s.undo().unwrap();
+    assert_eq!(act(&mut ui, polar(3, -180.0)), Ok(true));
+    close(center(&ui), -30.0, 0.0);
+    ui.s.undo().unwrap();
+    assert_eq!(ui.count(), 1);
+
+    let limit = "사본은 최대 500개까지 만들 수 있습니다. 개수를 줄이세요.";
+    for over in [rect(1, 502), rect(u64::MAX, u64::MAX), polar(502, 360.0), polar(u64::MAX, 360.0)] {
+        let e = act(&mut ui, over).unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), (ErrorCode::InvalidDimension, limit));
+    }
+    assert_eq!(act(&mut ui, rect(1, 1)).unwrap_err().code, ErrorCode::InvalidDimension);
+    let overlap = json!({"action": "polarArray", "cx": 30, "cy": 0, "count": 4, "angleDeg": 360, "rotateItems": false});
+    assert!(act(&mut ui, overlap).unwrap_err().message.contains("중심"));
+    assert_eq!(act(&mut ui, rect(1, 501)), Ok(true));
+    assert_eq!(ui.count(), 501);
+}
+
+/// 잘못된 요청은 문서·선택·이력을 바꾸기 전에 한국어 오류로 막는다.
+#[test]
+fn malformed_actions_are_rejected() {
+    use ErrorCode::{InvalidDimension, InvalidEvent, NotFound};
+    let mut ui = only(segment((0.0, 0.0), (10.0, 0.0)));
+    let rect = r#"{"action":"rectangularArray","rows":2,"cols":3,"dx":20,"dy":20}"#;
+    let polar = r#"{"action":"polarArray","cx":0,"cy":0,"count":6,"angleDeg":360,"rotateItems":true}"#;
+    let update = r#"{"action":"updateEntity","id":1,"kind":"line","lengthMm":80,"angleDeg":30}"#;
+    let swap = |text: &str, from: &str, to: &str| {
+        assert!(text.contains(from), "{from}");
+        text.replace(from, to)
+    };
+    let cases = [
+        ("{".to_string(), InvalidEvent, None),
+        ("[]".into(), InvalidEvent, None),
+        ("null".into(), InvalidEvent, None),
+        ("{}".into(), InvalidEvent, Some("action")),
+        (r#"{"action":7}"#.into(), InvalidEvent, Some("action")),
+        (r#"{"action":"explode"}"#.into(), InvalidEvent, Some("action")),
+        (r#"{"action":"selectAll","extra":1}"#.into(), InvalidEvent, Some("extra")),
+        (r#"{"action":"setEntityLayer"}"#.into(), InvalidEvent, Some("layerId")),
+        (r#"{"action":"setEntityLayer","layerId":"2"}"#.into(), InvalidEvent, Some("layerId")),
+        (r#"{"action":"setEntityLayer","layerId":-2}"#.into(), InvalidDimension, Some("layerId")),
+        (r#"{"action":"setEntityLayer","layerId":1e30}"#.into(), InvalidDimension, Some("layerId")),
+        (r#"{"action":"setEntityConstruction","construction":1}"#.into(), InvalidEvent, Some("construction")),
+        (r#"{"action":"setEntityConstruction","construction":null}"#.into(), InvalidEvent, Some("construction")),
+        (swap(rect, "\"rows\":2", "\"rows\":0"), InvalidDimension, Some("rows")),
+        (swap(rect, "\"rows\":2", "\"rows\":2.5"), InvalidDimension, Some("rows")),
+        (swap(rect, "\"rows\":2", "\"rows\":-2"), InvalidDimension, Some("rows")),
+        (swap(rect, "\"rows\":2", "\"rows\":99999999999999999999"), InvalidDimension, Some("rows")),
+        (swap(rect, "\"cols\":3", "\"cols\":\"3\""), InvalidEvent, Some("cols")),
+        (swap(rect, "\"dx\":20", "\"dx\":0"), InvalidDimension, Some("dx")),
+        (swap(rect, "\"dy\":20", "\"dy\":0"), InvalidDimension, Some("dy")),
+        (swap(rect, "\"dx\":20", "\"dx\":1e999"), InvalidEvent, None),
+        (swap(rect, "\"dx\":20", "\"dx\":NaN"), InvalidEvent, None),
+        (swap(rect, ",\"dy\":20", ""), InvalidEvent, Some("dy")),
+        (swap(polar, "\"count\":6", "\"count\":1"), InvalidDimension, Some("count")),
+        (swap(polar, "\"count\":6", "\"count\":6.0"), InvalidDimension, Some("count")),
+        (swap(polar, "360", "0"), InvalidDimension, Some("angleDeg")),
+        (swap(polar, "360", "360.5"), InvalidDimension, Some("angleDeg")),
+        (swap(polar, "true", "\"true\""), InvalidEvent, Some("rotateItems")),
+        (swap(polar, "rotateItems", "rotate_items"), InvalidEvent, Some("rotateItems")),
+        (swap(update, "\"id\":1", "\"id\":2"), NotFound, None),
+        (swap(update, "\"id\":1", "\"id\":1.5"), InvalidEvent, Some("id")),
+        (swap(update, "\"line\"", "\"spline\""), InvalidEvent, Some("kind")),
+        (swap(update, "\"line\"", "\"arc\""), InvalidEvent, Some("kind")),
+        (
+            swap(update, "\"line\",\"lengthMm\":80,\"angleDeg\":30", "\"circle\",\"radiusMm\":3"),
+            InvalidEvent,
+            Some("kind"),
+        ),
+        (swap(update, "80", "0"), InvalidDimension, Some("lengthMm")),
+        (swap(update, "80", "-1"), InvalidDimension, Some("lengthMm")),
+        (swap(update, "80", "1e300"), InvalidDimension, None),
+        (swap(update, "80", "\"80\""), InvalidEvent, Some("lengthMm")),
+        (swap(update, ",\"angleDeg\":30", ""), InvalidEvent, Some("angleDeg")),
+    ];
+    // 되돌린 이력이 남아 있어야 redo 보존까지 확인된다.
+    act(&mut ui, json!({"action": "setEntityConstruction", "construction": true})).unwrap();
+    ui.s.undo().unwrap();
+    let before = ui.document_state();
+    for (text, code, field) in cases {
+        let e = ui.s.execute_action(&text).expect_err(&text);
+        assert_eq!((e.code, e.field.as_deref()), (code, field), "{text}: {e:?}");
+        assert!(e.message.chars().any(|c| ('가'..='힣').contains(&c)), "{text}: {}", e.message);
+        assert_eq!(ui.document_state(), before, "{text}");
+    }
+    let rows = ui.s.execute_action(&swap(rect, "\"rows\":2", "\"rows\":0")).unwrap_err();
+    assert_eq!(rows.message, "행 수는 1 이상의 정수로 입력하세요");
+    assert_eq!(ui.s.execute_action("{").unwrap_err().message, "요청 형식을 확인하세요");
+    assert_eq!(ui.s.hud()["canRedo"], true);
+
+    act(&mut ui, json!({"action": "clearSelection"})).unwrap();
+    for text in [
+        rect,
+        polar,
+        update,
+        r#"{"action":"setEntityLayer","layerId":2}"#,
+        r#"{"action":"setEntityConstruction","construction":true}"#,
+    ] {
+        let e = ui.s.execute_action(text).unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), (NotFound, "선택한 객체를 찾을 수 없습니다"), "{text}");
+    }
+    let mut text = only(every_kind().swap_remove(5));
+    let blank =
+        json!({"action": "updateEntity", "id": 1, "kind": "text", "content": " \n", "heightMm": 4, "rotationDeg": 0});
+    assert_eq!(act(&mut text, blank).unwrap_err().field.as_deref(), Some("content"));
+}
+
+#[test]
+fn summary_describes_each_kind() {
+    use std::f64::consts::PI;
+    let expected: [(&str, &[(&str, f64)]); 7] = [
+        ("line", &[("lengthMm", 80.0), ("angleDeg", 0.0)]),
+        ("circle", &[("radiusMm", 5.0), ("circumferenceMm", 10.0 * PI), ("areaMm2", 25.0 * PI)]),
+        ("rectangle", &[("widthMm", 20.0), ("heightMm", 10.0), ("rotationDeg", 90.0), ("areaMm2", 200.0)]),
+        ("arc", &[("radiusMm", 10.0), ("sweepDeg", 180.0), ("arcLengthMm", 10.0 * PI)]),
+        ("polyline", &[("vertexCount", 2.0), ("lengthMm", 20.0 + 10.0 * PI), ("areaMm2", 50.0 * PI)]),
+        ("text", &[("heightMm", 4.0), ("rotationDeg", 0.5f64.to_degrees())]),
+        ("dimension", &[]),
+    ];
+    for (g, (kind, fields)) in every_kind().into_iter().zip(expected) {
+        let s = summary(&only(g));
+        assert_eq!((&s["count"], &s["counts"]), (&json!(1), &json!({kind: 1})));
+        assert_eq!((&s["layerId"], &s["construction"]), (&json!(1), &json!(false)));
+        assert_eq!((&s["entity"]["id"], &s["entity"]["kind"]), (&json!(1), &json!(kind)));
+        for (key, value) in fields {
+            near(&s["entity"][key], *value);
+        }
+    }
+    // 90° 돌린 사각형의 경계는 월드 축 기준이다.
+    let rect = summary(&only(every_kind().swap_remove(2)))["bounds"].clone();
+    near(&rect["widthMm"], 10.0);
+    near(&rect["heightMm"], 20.0);
+    near(&rect["minX"], 45.0);
+    let polyline = summary(&only(every_kind().swap_remove(4)));
+    assert_eq!((&polyline["entity"]["closed"], &polyline["entity"]["vertexCount"]), (&json!(true), &json!(2)));
+    let open = Geometry::Polyline {
+        vertices: vec![dodo_core::PolyVertex::new(0.0, 0.0, 0.0), dodo_core::PolyVertex::new(9.0, 0.0, 0.0)],
+        closed: false,
+    };
+    let open = summary(&only(open))["entity"].clone();
+    assert!(open["closed"] == false && open.as_object().unwrap().contains_key("areaMm2") && open["areaMm2"].is_null());
+    assert_eq!(summary(&only(every_kind().swap_remove(5)))["entity"]["content"], "첫째\n둘째");
+    let dimension = summary(&only(every_kind().swap_remove(6)))["entity"].clone();
+    assert_eq!((&dimension["dimensionKind"], &dimension["displayValue"]), (&json!("linear"), &json!("약 50")));
+}
+
+#[test]
+fn summary_merges_selection_and_follows_edits() {
+    let mut ui = Ui::new();
+    assert!(summary(&ui).is_null() && ui.s.hud().get("selectionSummary").is_some());
+    act(&mut ui, json!({"action": "selectAll"})).unwrap();
+    let s = summary(&ui);
+    let total: u64 = s["counts"].as_object().unwrap().values().map(|n| n.as_u64().unwrap()).sum();
+    assert_eq!((s["count"].as_u64(), s["counts"]["circle"].as_u64()), (Some(total), Some(8)));
+    assert!(s["layerId"].is_null() && s["construction"].is_null() && s["entity"].is_null());
+
+    // 레이어와 보조선은 따로 판단한다.
+    act(&mut ui, json!({"action": "setEntityLayer", "layerId": 2})).unwrap();
+    assert_eq!((&summary(&ui)["layerId"], &summary(&ui)["construction"]), (&json!(2), &Value::Null));
+    act(&mut ui, json!({"action": "setEntityConstruction", "construction": false})).unwrap();
+    assert_eq!(summary(&ui)["construction"], false);
+    ui.s.undo().unwrap();
+    assert!(summary(&ui)["construction"].is_null(), "되돌린 상태를 따른다");
+    ui.s.undo().unwrap();
+    assert!(summary(&ui)["layerId"].is_null());
+
+    // 포인터와 시점은 요약을 바꾸지 않는다.
+    let before = summary(&ui);
+    let hover = [pointer(1, "mouse", Vec2::new(300.0, 300.0))];
+    ui.send("hover", -1, &hover).unwrap();
+    ui.send_ext("scroll", pointer(0, "mouse", Vec2::new(300.0, 300.0)), 0, 2.0);
+    assert_eq!(summary(&ui), before);
+    // 다른 문서를 열면 이력 위치가 같아도 이전 요약을 쓰지 않는다.
+    ui.s.import_document(&json_io::save(&sample::bracket()).unwrap()).unwrap();
+    assert!(summary(&ui).is_null());
 }

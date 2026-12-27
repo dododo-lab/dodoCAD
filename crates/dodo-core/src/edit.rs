@@ -1,9 +1,14 @@
 //! 편집 명령. 모든 명령은 결과를 먼저 계산·검증한 뒤 한 번에 커밋하므로 실패 시 문서가 그대로다.
 
 use crate::document::{Layer, LineType, layers, parse_hex};
-use crate::geom::{EPS, Seg, Similarity, cross, norm_angle, path_area};
+use crate::geom::{Aabb, EPS, Seg, Similarity, cross, norm_angle, path_area};
 use crate::history::{Change, History};
 use crate::{CadError, Document, Entity, EntityId, Geometry, LayerId, PolyVertex, Result, Vec2};
+use std::f64::consts::TAU;
+
+/// 배열 한 번에 더할 수 있는 객체 수.
+pub const MAX_ARRAY_COPIES: usize = 500;
+pub const ARRAY_LIMIT_MESSAGE: &str = "사본은 최대 500개까지 만들 수 있습니다. 개수를 줄이세요.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -59,6 +64,45 @@ pub enum Command {
         second: EntityId,
         pick_second: Vec2,
         radius: f64,
+    },
+    /// 열린 선·호·폴리선에서 `pick`과 가까운 끝을 처음 만나는 보이는 경계까지 늘인다.
+    Extend {
+        id: EntityId,
+        pick: Vec2,
+    },
+    /// 두 직선을 교점에서 `distance`씩 물려 직선으로 잇는다. `pick` 쪽이 남고 0이면 교점만 공유한다.
+    Chamfer {
+        first: EntityId,
+        pick_first: Vec2,
+        second: EntityId,
+        pick_second: Vec2,
+        distance: f64,
+    },
+    /// 형상을 다른 레이어로 옮긴다. 활성 레이어는 그대로다.
+    SetEntityLayer {
+        ids: Vec<EntityId>,
+        layer: LayerId,
+    },
+    SetEntityConstruction {
+        ids: Vec<EntityId>,
+        construction: bool,
+    },
+    /// 원본을 첫 칸으로 보고 가로 `dx`, 세로 `dy` 간격의 나머지 칸에 사본을 놓는다.
+    RectangularArray {
+        ids: Vec<EntityId>,
+        rows: usize,
+        cols: usize,
+        dx: f64,
+        dy: f64,
+    },
+    /// 원본을 포함해 `count`세트를 `angle`(라디안, 반시계 양수)에 고르게 놓는다. 한 바퀴가 아니면 끝 각도를 포함한다.
+    PolarArray {
+        ids: Vec<EntityId>,
+        center: Vec2,
+        count: usize,
+        angle: f64,
+        /// 거짓이면 방향과 세트 안 배치를 유지한 채 옮기기만 한다.
+        rotate_items: bool,
     },
     Delete {
         ids: Vec<EntityId>,
@@ -197,6 +241,24 @@ fn check_height(mm: f64) -> Result<()> {
     }
 }
 
+/// 중복을 없앤 편집 대상. 비어 있으면 오류다.
+fn targets(mut ids: Vec<EntityId>) -> Result<Vec<EntityId>> {
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() { Err(CadError::NotFound("선택한 형상이 없습니다".into())) } else { Ok(ids) }
+}
+
+/// 원본을 포함한 세트 수로 만들 사본이 상한 안인지 할당하기 전에 확인한다. 세트 수가 넘쳤으면 `None`이다.
+fn check_copies(ids: usize, sets: Option<usize>) -> Result<()> {
+    let copies = sets.and_then(|n| n.checked_sub(1)).and_then(|n| ids.checked_mul(n));
+    if copies.is_some_and(|n| n <= MAX_ARRAY_COPIES) { Ok(()) } else { Err(CadError::geometry(ARRAY_LIMIT_MESSAGE)) }
+}
+
+/// 형상들의 월드 축 기준 합집합 경계. 없는 ID는 건너뛴다.
+pub fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
+    ids.iter().filter_map(|id| doc.entity(*id)).fold(Aabb::EMPTY, |b, e| b.union(e.geometry.bbox()))
+}
+
 struct Plan<'a> {
     doc: &'a Document,
     next_id: EntityId,
@@ -231,13 +293,79 @@ impl Plan<'_> {
         let after = Entity { geometry, ..before.clone() };
         self.changes.push(Change::Entity { before: Some(before), after: Some(after) });
     }
-    fn transform(&mut self, mut ids: Vec<EntityId>, m: Similarity, copy: bool) -> Result<()> {
-        ids.sort_unstable();
-        ids.dedup();
-        if ids.is_empty() {
-            return Err(CadError::NotFound("선택한 형상이 없습니다".into()));
+    /// 달라진 것이 없으면 이력을 남기지 않는다.
+    fn update(&mut self, before: Entity, after: Entity) {
+        if before != after {
+            self.changes.push(Change::Entity { before: Some(before), after: Some(after) });
         }
-        for id in ids {
+    }
+    fn each(&mut self, ids: Vec<EntityId>, edit: impl Fn(&mut Entity)) -> Result<()> {
+        for id in targets(ids)? {
+            let before = self.editable(id)?.clone();
+            let mut after = before.clone();
+            edit(&mut after);
+            self.update(before, after);
+        }
+        Ok(())
+    }
+    /// 원본은 그대로 두고 변환마다 한 세트씩 복사한다.
+    fn array(&mut self, ids: &[EntityId], sets: impl Iterator<Item = Similarity>) -> Result<()> {
+        let sources = ids.iter().map(|&id| self.editable(id).cloned()).collect::<Result<Vec<_>>>()?;
+        for m in sets {
+            for e in &sources {
+                self.create(e.layer, e.construction, e.geometry.transform(&m));
+            }
+        }
+        Ok(())
+    }
+    fn rectangular_array(&mut self, ids: Vec<EntityId>, rows: usize, cols: usize, dx: f64, dy: f64) -> Result<()> {
+        let ids = targets(ids)?;
+        if rows == 0 || cols == 0 {
+            return Err(CadError::geometry("행 수와 열 수는 1 이상이어야 합니다"));
+        }
+        if rows == 1 && cols == 1 {
+            return Err(CadError::geometry("행 또는 열을 2 이상으로 늘리세요"));
+        }
+        if !(dx.is_finite() && dy.is_finite()) || (cols > 1 && dx.abs() <= EPS) || (rows > 1 && dy.abs() <= EPS) {
+            return Err(CadError::geometry("복사하는 방향의 간격은 0이 아닌 수여야 합니다"));
+        }
+        check_copies(ids.len(), rows.checked_mul(cols))?;
+        let cells = (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))).skip(1);
+        self.array(&ids, cells.map(|(r, c)| Similarity::translation(Vec2::new(c as f64 * dx, r as f64 * dy))))
+    }
+    fn polar_array(
+        &mut self,
+        ids: Vec<EntityId>,
+        center: Vec2,
+        count: usize,
+        angle: f64,
+        rotate_items: bool,
+    ) -> Result<()> {
+        let ids = targets(ids)?;
+        if count < 2 {
+            return Err(CadError::geometry("총 개수는 2 이상이어야 합니다"));
+        }
+        if !(angle != 0.0 && angle.abs() <= TAU + 1e-9) {
+            return Err(CadError::geometry("전체 각도는 0°를 제외한 −360°~360°여야 합니다"));
+        }
+        if !center.is_finite() {
+            return Err(CadError::geometry("배열 중심을 확인하세요"));
+        }
+        check_copies(ids.len(), Some(count))?;
+        // 한 바퀴면 마지막 세트가 원본과 겹치지 않게 한 칸을 비운다.
+        let steps = if angle.abs() >= TAU - 1e-9 { count } else { count - 1 };
+        let pivot = bounds_of(self.doc, &ids).center();
+        if !rotate_items && pivot.distance(center) <= EPS {
+            return Err(CadError::geometry("객체가 겹칩니다. 배열 중심을 옮기거나 함께 회전하세요"));
+        }
+        let sets = (1..count).map(|i| {
+            let m = Similarity::rotation(center, i as f64 * angle / steps as f64);
+            if rotate_items { m } else { Similarity::translation(m.point(pivot) - pivot) }
+        });
+        self.array(&ids, sets)
+    }
+    fn transform(&mut self, ids: Vec<EntityId>, m: Similarity, copy: bool) -> Result<()> {
+        for id in targets(ids)? {
             let e = self.editable(id)?.clone();
             let g = e.geometry.transform(&m);
             if copy {
@@ -329,7 +457,8 @@ impl Plan<'_> {
             }
             Command::Replace { id, geometry } => {
                 let e = self.editable(id)?.clone();
-                self.replace(e, geometry);
+                let after = Entity { geometry, ..e.clone() };
+                self.update(e, after);
             }
             Command::Move { ids, delta } => self.transform(ids, Similarity::translation(delta), false)?,
             Command::Copy { ids, delta } => self.transform(ids, Similarity::translation(delta), true)?,
@@ -377,6 +506,36 @@ impl Plan<'_> {
                     self.replace(a, ga);
                     self.replace(b, gb);
                 }
+            }
+            Command::Extend { id, pick } => {
+                let e = self.editable(id)?.clone();
+                let g = extend(self.doc, id, pick)?.geometry;
+                self.replace(e, g);
+            }
+            Command::Chamfer { first, pick_first, second, pick_second, distance } => {
+                let (a, b) = (self.editable(first)?.clone(), self.editable(second)?.clone());
+                if first == second {
+                    return Err(CadError::geometry("서로 다른 두 선을 선택하세요"));
+                }
+                let c = chamfer(&a.geometry, pick_first, &b.geometry, pick_second, distance)?;
+                if let Some(link) = c.link {
+                    self.create(a.layer, a.construction, link);
+                }
+                for (before, geometry) in [(a, c.first), (b, c.second)] {
+                    let after = Entity { geometry, ..before.clone() };
+                    self.update(before, after);
+                }
+            }
+            Command::SetEntityLayer { ids, layer } => {
+                self.open_layer(layer)?;
+                self.each(ids, |e| e.layer = layer)?;
+            }
+            Command::SetEntityConstruction { ids, construction } => {
+                self.each(ids, |e| e.construction = construction)?
+            }
+            Command::RectangularArray { ids, rows, cols, dx, dy } => self.rectangular_array(ids, rows, cols, dx, dy)?,
+            Command::PolarArray { ids, center, count, angle, rotate_items } => {
+                self.polar_array(ids, center, count, angle, rotate_items)?
             }
             Command::Delete { mut ids } => {
                 ids.sort_unstable();
@@ -577,6 +736,145 @@ fn trim(doc: &Document, target: &Entity, pick: Vec2) -> Result<Vec<Geometry>> {
         .collect())
 }
 
+/// 연장 결과. 미리보기와 편집이 함께 쓴다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Extension {
+    pub geometry: Geometry,
+    /// 원래 끝에서 만난 경계까지 새로 생기는 부분.
+    pub added: Seg,
+}
+
+const NO_BOUNDARY: &str = "연장할 방향에 경계가 없습니다";
+
+/// `pick`과 가까운 끝을 처음 만나는 경계까지 늘인 형상. 잠긴 레이어의 형상도 경계로는 쓴다.
+pub fn extend(doc: &Document, id: EntityId, pick: Vec2) -> Result<Extension> {
+    let target = doc.entity(id).ok_or_else(|| CadError::NotFound(format!("형상 {id}을(를) 찾을 수 없습니다")))?;
+    let g = &target.geometry;
+    if g.is_annotation() || g.is_closed() {
+        return Err(CadError::geometry("열린 선·호·폴리선만 연장할 수 있습니다"));
+    }
+    let segs = g.segments();
+    let (Some(first), Some(last)) = (segs.first(), segs.last()) else {
+        return Err(CadError::geometry(NO_BOUNDARY));
+    };
+    let at_end = pick.distance_squared(last.end()) <= pick.distance_squared(first.start());
+    // 늘일 끝이 항상 진행 방향의 끝이 되도록 뒤집어 본다.
+    let edge = if at_end { *last } else { first.reversed() };
+    let (from, dir) = (edge.end(), edge.tangent_at(1.0));
+    let area = match edge {
+        Seg::Line { .. } => {
+            let reach = |d: f64| if d == 0.0 { 0.0 } else { d.signum() * f64::INFINITY };
+            Aabb::from_points([from, Vec2::new(from.x + reach(dir.x), from.y + reach(dir.y))])
+        }
+        Seg::Arc { center, radius, .. } => Aabb::around(center, radius),
+    };
+    // 원래 끝에서 진행 방향으로 잰 거리. 뒤쪽이거나 끝과 같은 점이면 `None`.
+    let ahead = |p: Vec2| match edge {
+        Seg::Line { .. } => Some((p - from).dot(dir)).filter(|&t| t > EPS),
+        Seg::Arc { center, radius, start, sweep } => {
+            let turn = norm_angle(((p - center).to_angle() - start - sweep) * sweep.signum());
+            Some(turn * radius).filter(|&t| t > EPS && (TAU - turn) * radius > EPS)
+        }
+    };
+    let (reach, p) = doc
+        .query(area.inflate(EPS))
+        .into_iter()
+        .filter(|o| o.id != id && !o.geometry.is_annotation() && doc.is_visible(o))
+        .flat_map(|o| o.geometry.segments())
+        .flat_map(|s| edge.support_intersect(&s).into_iter().filter(move |&p| s.distance(p) <= EPS))
+        .filter_map(|p| Some((ahead(p)?, p)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .ok_or_else(|| CadError::geometry(NO_BOUNDARY))?;
+    let (longer, added) = match edge {
+        Seg::Line { a, .. } => (Seg::line(a, p), Seg::line(from, p)),
+        Seg::Arc { center, radius, start, sweep } => {
+            let more = reach / radius * sweep.signum();
+            if (TAU - (sweep + more).abs()) * radius <= EPS {
+                return Err(CadError::geometry("호를 한 바퀴 이상 연장할 수 없습니다"));
+            }
+            let arc = |start, sweep| Seg::Arc { center, radius, start, sweep };
+            (arc(start, sweep + more), arc(start + sweep, more))
+        }
+    };
+    let geometry = match g {
+        Geometry::Polyline { vertices, closed } => {
+            let mut vertices = vertices.clone();
+            let n = vertices.len();
+            // 늘어난 구간의 끝점과 bulge만 바꾸고 나머지 정점은 그대로 둔다.
+            if at_end {
+                vertices[n - 1].point = p;
+                vertices[n - 2].bulge = longer.bulge();
+            } else {
+                vertices[0] = PolyVertex { point: p, bulge: longer.reversed().bulge() };
+            }
+            Geometry::Polyline { vertices, closed: *closed }
+        }
+        _ => Geometry::from_seg(&if at_end { longer } else { longer.reversed() }),
+    };
+    Ok(Extension { geometry, added })
+}
+
+/// 모따기 결과. 미리보기와 편집이 함께 쓴다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChamferResult {
+    pub first: Geometry,
+    pub second: Geometry,
+    /// 두 선이 새로 끝나는 점. 거리가 0이면 둘 다 교점이다.
+    pub cuts: [Vec2; 2],
+    pub link: Option<Geometry>,
+}
+
+pub fn chamfer(ga: &Geometry, pick_a: Vec2, gb: &Geometry, pick_b: Vec2, distance: f64) -> Result<ChamferResult> {
+    if !(distance.is_finite() && distance >= 0.0) {
+        return Err(CadError::geometry("모따기 거리는 0 이상이어야 합니다"));
+    }
+    let (&Geometry::Line { a: a0, b: a1 }, &Geometry::Line { a: b0, b: b1 }) = (ga, gb) else {
+        return Err(CadError::geometry("모따기는 두 직선에 적용할 수 있습니다"));
+    };
+    let parallel = || CadError::geometry("평행한 선은 모따기할 수 없습니다");
+    let corner = Corner::new((a0, a1), pick_a, (b0, b1), pick_b).ok_or_else(parallel)?;
+    let half = corner.da.angle_to(corner.db).abs() * 0.5;
+    if !(1e-6..=std::f64::consts::FRAC_PI_2 - 1e-6).contains(&half) {
+        return Err(parallel());
+    }
+    let short = || CadError::geometry("선 길이보다 짧은 거리를 입력하세요");
+    let first = corner.cut((a0, a1), corner.da, distance).ok_or_else(short)?;
+    let second = corner.cut((b0, b1), corner.db, distance).ok_or_else(short)?;
+    let cuts = [corner.p + corner.da * distance, corner.p + corner.db * distance];
+    let link = (distance > 0.0).then_some(Geometry::Line { a: cuts[0], b: cuts[1] });
+    Ok(ChamferResult { first, second, cuts, link })
+}
+
+/// 두 직선의 연장이 만나는 점과 `pick` 쪽으로 남길 방향.
+struct Corner {
+    p: Vec2,
+    da: Vec2,
+    db: Vec2,
+}
+
+impl Corner {
+    /// 평행하면 `None`.
+    fn new(a: (Vec2, Vec2), pick_a: Vec2, b: (Vec2, Vec2), pick_b: Vec2) -> Option<Self> {
+        let p = *Seg::line(a.0, a.1).support_intersect(&Seg::line(b.0, b.1)).first()?;
+        let toward = |(from, to): (Vec2, Vec2), pick: Vec2| {
+            let d = (to - from).normalize();
+            if (pick - p).dot(d) >= 0.0 { d } else { -d }
+        };
+        Some(Self { p, da: toward(a, pick_a), db: toward(b, pick_b) })
+    }
+    /// 남길 방향의 먼 끝은 두고 가까운 끝을 교점에서 `t`만큼 떨어진 점으로 옮긴다. 선이 그보다 짧으면 `None`.
+    fn cut(&self, (a, b): (Vec2, Vec2), d: Vec2, t: f64) -> Option<Geometry> {
+        let far_is_b = (b - self.p).dot(d) >= (a - self.p).dot(d);
+        let (near, far) = if far_is_b { (a, b) } else { (b, a) };
+        if (far - self.p).dot(d) <= t + EPS {
+            return None;
+        }
+        // 이미 그 자리에 있는 끝은 반올림 오차로 바뀐 것처럼 보이지 않게 그대로 쓴다.
+        let cut = Some(self.p + d * t).filter(|c| c.distance(near) > 1e-9).unwrap_or(near);
+        Some(if far_is_b { Geometry::Line { a: cut, b } } else { Geometry::Line { a, b: cut } })
+    }
+}
+
 /// 꼭짓점 `p`에서 단위 방향 `d1`, `d2`로 뻗은 두 변의 모깎기: (접선 길이, 접점1→접점2 호).
 fn fillet_arc(p: Vec2, d1: Vec2, d2: Vec2, radius: f64) -> Result<(f64, Seg)> {
     let half = d1.angle_to(d2).abs() * 0.5;
@@ -600,26 +898,11 @@ fn fillet_lines(ga: &Geometry, pick_a: Vec2, gb: &Geometry, pick_b: Vec2, radius
     let (&Geometry::Line { a: a0, b: a1 }, &Geometry::Line { a: b0, b: b1 }) = (ga, gb) else {
         return Err(CadError::geometry("모깎기는 두 직선 또는 한 폴리선의 이웃한 두 직선 변에 적용할 수 있습니다"));
     };
-    let p = *Seg::line(a0, a1)
-        .support_intersect(&Seg::line(b0, b1))
-        .first()
+    let corner = Corner::new((a0, a1), pick_a, (b0, b1), pick_b)
         .ok_or_else(|| CadError::geometry("평행한 변은 모깎기할 수 없습니다"))?;
-    let toward = |a: Vec2, b: Vec2, pick: Vec2| {
-        let d = (b - a).normalize();
-        if (pick - p).dot(d) >= 0.0 { d } else { -d }
-    };
-    let (da, db) = (toward(a0, a1, pick_a), toward(b0, b1, pick_b));
-    let (t, arc) = fillet_arc(p, da, db, radius)?;
-    let cut = |a: Vec2, b: Vec2, d: Vec2| {
-        let far_is_b = (b - p).dot(d) >= (a - p).dot(d);
-        let far = if far_is_b { b } else { a };
-        if (far - p).dot(d) <= t + EPS {
-            return Err(CadError::geometry(FILLET_TOO_BIG));
-        }
-        let near = p + d * t;
-        Ok(if far_is_b { Geometry::Line { a: near, b } } else { Geometry::Line { a, b: near } })
-    };
-    Ok([cut(a0, a1, da)?, cut(b0, b1, db)?, Geometry::from_seg(&arc)])
+    let (t, arc) = fillet_arc(corner.p, corner.da, corner.db, radius)?;
+    let cut = |line, d| corner.cut(line, d, t).ok_or_else(|| CadError::geometry(FILLET_TOO_BIG));
+    Ok([cut((a0, a1), corner.da)?, cut((b0, b1), corner.db)?, Geometry::from_seg(&arc)])
 }
 
 fn fillet_corner(g: &Geometry, pick_a: Vec2, pick_b: Vec2, radius: f64) -> Result<Geometry> {

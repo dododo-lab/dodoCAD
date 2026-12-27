@@ -1,5 +1,8 @@
 package com.dodocad.app.viewmodel
 
+/** 읽을 도면 파일의 상한. 네이티브의 입력 상한과 같다. */
+const val MAX_DRAWING_BYTES = 128 * 1024 * 1024
+
 enum class ImportFormat { Dwg, Document, Dxf }
 
 /** 내용의 첫 바이트로 형식을 정한다. 확장자와 MIME은 믿지 않는다. 실제 버전과 손상 여부는 각 리더가 판정한다. */

@@ -12,15 +12,26 @@ Android용 모바일 CAD 앱입니다. mm 단위 2D 정밀 제도가 기본이�
 
 | 항목 | 상태 |
 |---|---|
-| Rust 커널·렌더러·브리지 | ✅ macOS에서 `cargo test --workspace` **234 / 234 통과** (v0.7.0, 외부 DWG 표본 폴더가 필요한 1개는 제외, `-D warnings` 경고 0건, `cargo fmt --check` 통과) |
+| Rust 커널·렌더러·브리지 | ✅ macOS에서 `cargo test --workspace` **256 / 256 통과** (v0.8.0, 외부 DWG 표본 폴더가 필요한 1개는 제외, `-D warnings` 경고 0건, `cargo fmt --check` 통과) |
 | Android 네이티브 라이브러리 (`.so`) | ✅ `scripts/build-android-rust.sh`로 `arm64-v8a` / `x86_64` ELF 빌드 완료 (오류·경고 0건) |
 | Debug APK (`:app:assembleDebug`) | ✅ `android/app/build/outputs/apk/debug/app-debug.apk` 빌드 성공 (`compileSdk 37.1`) |
-| 단위 테스트 (`:app:testDebugUnitTest`) | ✅ **69 / 69 통과** (v0.7.0) |
+| 단위 테스트 (`:app:testDebugUnitTest`) | ✅ **91 / 91 통과** (v0.8.0) |
 | Lint (`:app:lintDebug`) | ✅ **오류 0건, 경고 0건** (`No issues found.`) |
-| 계측 테스트 (`:app:connectedDebugAndroidTest`) | v0.5에서 **통과**, v0.7.0은 **미실행** (`dodocad_arm64` API 37.0, `nativeImportDwg` · `nativeExportPdf` 포함 27개 JNI) |
-| 에뮬레이터 실실행 (폰 · 태블릿 · DWG 외부 열기 · 설정) | v0.5에서 확인, v0.7.0 화면(퀵 옵션 칩 · 정밀 HUD · TalkBack)은 **미확인**. Vulkan 구동, 콜드/웜 `ACTION_VIEW` 열기, `SettingsDialog`, 시스템 설정 왕복, 회전 오류 0건 |
+| 계측 테스트 (`:app:connectedDebugAndroidTest`) | ✅ v0.8.0에서 **6 / 6 통과** (`dodocad_arm64` API 37.0, JNI 29개 등록 · `nativeExecuteAction` 왕복 · 자동 저장 복구 포함) |
+| 에뮬레이터 실실행 (폰 · 태블릿 · DWG 외부 열기 · 설정) | v0.8.0의 속성 시트 · 배열 창 · 3탭 인스펙터 · 손상 복구 안내 확인. v0.7.0 퀵 옵션 칩과 TalkBack 음성, 320/360dp 폭, 낮은 가로 화면은 **미확인**. 나머지는 v0.5에서 확인: Vulkan 구동, 콜드/웜 `ACTION_VIEW` 열기, `SettingsDialog`, 시스템 설정 왕복, 회전 오류 0건 |
 | PDF 벡터 인쇄 출력 & 로고 시각 검증 | ✅ macOS Quartz 렌더링 확인 (`docs/renders/bracket_01_pdf_page.png`, `docs/renders/dodocad_logo_preview.png`) |
 | 실기기 전용 항목 (물리 S-Pen 배럴/필압 · 실제 트랙패드 · DeX · 폴더블 · 60fps 측정 · 구형 GLES 실기기) | **미검증** (에뮬레이터만 확인) |
+
+### v0.8 추가 기능
+- **연장(`E`)**: 열린 선·호·폴리선의 가까운 끝을 처음 만나는 보이는 경계까지 늘입니다. 호는 같은 원을 따르고, 잠긴 레이어의 형상도 경계로는 씁니다. 누르거나 가리키면 결과를 점선으로 미리 봅니다.
+- **모따기(`K`)**: 두 직선을 교점에서 같은 거리만큼 물려 잇습니다. 기본 5mm이고 0mm면 교점에서 결합합니다. 실패해도 첫 선택을 유지합니다.
+- **속성 인스펙터**: 선택한 객체의 경계, 레이어, 보조선, 종류별 치수를 보여 줍니다. 하나면 선·원·사각형·문자의 치수를 고치고, 여러 개면 레이어와 보조선을 한 번에 바꿉니다. 태블릿은 `레이어 | 속성 | 키패드` 탭, 휴대전화는 하단 시트입니다([PropertiesSheet.kt](android/app/src/main/java/com/dodocad/app/ui/components/PropertiesSheet.kt)).
+- **배열 복사**: 행·열 또는 원 위에 선택을 복사합니다. 한 번에 추가하는 사본은 500개까지이고 실행 취소 한 번으로 모두 지웁니다([ArrayDialog.kt](android/app/src/main/java/com/dodocad/app/ui/components/ArrayDialog.kt)).
+- **전체 선택(`Ctrl/Meta+A`)**: 보이고 잠기지 않은 객체를 모두 고릅니다. 이력에는 남지 않습니다.
+- **이력 상한**: 실행 취소는 최근 200건까지입니다. 넘치면 가장 오래된 것부터 버립니다.
+- **자동 저장 복구**: 손상된 복구 파일은 지우지 않고 따로 보관합니다([오류 복구](#오류-복구)).
+- **보조선 제외 통일**: 선택한 형상만 돌출할 때도 보조선을 단면에서 뺍니다. v0.7까지는 직접 고른 보조선이 단면에 들어갔습니다.
+- **JNI 계약 v1.5 (총 29개)**: `nativeExecuteAction(handle: Long, actionJson: String): String` 추가. 나머지 28개는 그대로입니다. 도구는 26개이고 HUD에 `selectionSummary`를 더했습니다.
 
 ### v0.7 추가 기능
 - **이번 출력 옵션**: PDF 영역을 확정하면 캡처 막대의 칩으로 용지 방향(`A4 자동 → 가로 → 세로`), 도면틀, 색상을 바로 바꿉니다. 앱 설정에서 시작하지만 저장된 설정은 바꾸지 않습니다([PdfCaptureBar.kt](android/app/src/main/java/com/dodocad/app/ui/components/PdfCaptureBar.kt)).
@@ -133,7 +144,7 @@ SurfaceView ──────── ANativeWindow ────────▶ �
 - **캡 삼각분할**: lyon 대신 `spade`의 구속 들로네 분할을 씁니다. lyon은 y좌표가 같은 정점이 많으면(예: 볼트 홀 격자) T-접합을 만들어 메시가 수밀하지 않았습니다. 회귀 테스트는 `aligned_hole_grid_is_watertight`입니다.
 - **곡선 연산**: kurbo 없이 선분·호 해석식으로 처리합니다. 지원 형상이 모두 선분과 원호이기 때문입니다.
 - **유니폼 배치**: 그리드는 큰 좌표에서 정밀도를 지키도록 위상과 축 위치를 따로 받습니다. 2D 선분 인스턴스에는 miter 이음 벡터 두 개가 추가되어 56바이트입니다.
-- **HUD 확장 키**: `docRevision`, `name`, `pending`, `badge`, `measure`, `loupe`, `lastError.id`, `zoomPxPerMm`, `entityCount`. 계약의 기존 키는 그대로입니다.
+- **HUD 확장 키**: `docRevision`, `name`, `pending`, `badge`, `measure`, `loupe`, `lastError.id`, `zoomPxPerMm`, `entityCount`, `selectionSummary`. 계약의 기존 키는 그대로입니다.
 - **레이어 속성**: `nativeToggleLayer`의 `property`에 `active`(현재 레이어 지정)를 더했습니다.
 - **오류 코드**: 계약에 문서 전용 코드가 없어 `.dodo.json` 오류도 `DXF_IO`로 알립니다.
 
@@ -218,7 +229,22 @@ Rust 의존성은 MIT 또는 Apache-2.0 계열이며, DWG를 읽는 `acadrust`�
 - 선택 상자는 왼쪽→오른쪽이면 완전히 포함된 형상만, 오른쪽→왼쪽이면 걸친 형상까지 고릅니다.
 - 선을 그은 뒤 치수 배지를 누르면 방금 그은 선의 길이와 각도를 고칩니다. 절대 좌표는 `32,-8`, 상대 좌표는 `@5,10`입니다.
 - 폴리선은 첫 점을 다시 찍으면 닫히고, 마지막 점을 다시 찍거나 도구를 바꾸면 열린 채로 확정됩니다.
-- 옵셋과 모깎기는 길이 입력으로 거리와 반경을 정합니다. 모깎기 기본값은 5mm입니다.
+- 옵셋, 모깎기, 모따기는 길이 입력으로 거리와 반경을 정합니다. 모깎기와 모따기의 기본값은 5mm입니다.
+- 속성을 고치는 중에 선택이나 도구를 바꾸면 `계속 편집 / 변경 취소`를 묻습니다. 두 손가락 이동과 확대는 그대로 됩니다.
+
+### 키보드 단축키
+
+| 키 | 동작 |
+|---|---|
+| `Ctrl/Meta+Z`, `Ctrl/Meta+Shift+Z` · `Ctrl/Meta+Y` | 실행 취소, 다시 실행 |
+| `Ctrl/Meta+A` | 전체 선택(2D) |
+| `Ctrl/Meta+,` | 앱 설정 |
+| `L` `P` `C` `A` `R` `T` | 선, 폴리선, 원, 호, 사각형, 문자 |
+| `M` `S` `E` `K` | 이동, 배율, 연장(2D), 모따기(2D) |
+| `F` `G` `2` `3` | 맞춤, 그리드 스냅, 2D, 3D |
+| `Del` · `Backspace`, `Esc` | 삭제, 뒤로 |
+
+입력란에 글자를 넣는 동안에는 `Esc`만 도면에 전달합니다.
 
 ## 제한 사항
 
@@ -226,6 +252,9 @@ Rust 의존성은 MIT 또는 Apache-2.0 계열이며, DWG를 읽는 `acadrust`�
 - **PDF**: A4 한 장으로만 내보냅니다. 전체와 선택한 객체는 축소만 하고, 영역은 용지를 채우도록 확대할 수 있습니다. 한글과 기호는 시스템 글꼴의 벡터 외곽선으로 넣으며, 시스템 글꼴에도 없는 문자만 `?`로 바꾸고 경고합니다.
 - **STL**: 형식에 단위 정보가 없습니다. 좌표는 mm입니다.
 - **모깎기**: 두 직선 또는 한 폴리선의 이웃한 직선 변만 지원합니다.
+- **모따기**: 서로 다른 두 직선만 지원합니다.
+- **연장**: 치수와 문자는 경계로 쓰지 않습니다. 겹친 직선과 같은 원은 만나는 점이 없는 것으로 봅니다.
+- **이력과 배열**: 실행 취소 200건, 배열 한 번에 추가 사본 500개가 상한입니다.
 - **옵셋**: 변이 사라질 만큼 큰 거리는 거부합니다.
 - **해치 윤곽**: 자동 3D 돌출 대상에서 제외합니다(기존 외곽선 중복 방지).
 - **그리드 표시 스위치**: 현재는 항상 표시되며 간격(`1 / 5 / 10 / 25 / 50 mm`)을 선택할 수 있습니다.
@@ -234,6 +263,8 @@ Rust 의존성은 MIT 또는 Apache-2.0 계열이며, DWG를 읽는 `acadrust`�
 
 - 실패한 편집이나 가져오기는 도면과 이력을 바꾸지 않습니다.
 - 앱이 백그라운드로 가면 도면을 자동 저장하고 다시 열 때 복원합니다. 실행 취소 이력은 저장하지 않습니다.
+- 자동 저장 파일이 손상됐으면 앱 내부 저장소에 `autosave.dodo.json.corrupt-<시각>-<고유값>`으로 옮겨 두고 샘플 도면을 엽니다. 기존 파일은 덮어쓰지 않습니다.
+- 읽기 오류, 새 버전의 문서, 격리 실패처럼 손상으로 확정할 수 없으면 원본을 그대로 두고 그 세션의 자동 저장을 멈춥니다. 작업한 도면은 직접 저장하세요.
 - `먼저 scripts/build-android-rust.sh를 실행하세요`: APK에 넣을 네이티브 라이브러리가 없다는 뜻입니다.
 - `CAD 엔진을 시작하지 못했습니다`: 라이브러리의 ABI가 기기와 맞지 않거나 JNI 선언이 다릅니다. `adb logcat -s dodoCAD`로 확인하세요.
 - 화면이 비면 홈으로 나갔다 돌아와 창을 다시 연결하세요. 도면은 유지됩니다.

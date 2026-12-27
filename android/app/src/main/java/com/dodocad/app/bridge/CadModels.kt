@@ -20,7 +20,9 @@ enum class CadTool(val id: String) {
     Mirror("mirror"),
     Offset("offset"),
     Trim("trim"),
+    Extend("extend"),
     Fillet("fillet"),
+    Chamfer("chamfer"),
     Delete("delete"),
     Distance("distance"),
     Angle("angle"),
@@ -97,6 +99,117 @@ data class PdfRegion(
 /** 끄는 중인 PDF 영역의 크기. 확정 전이므로 저장에 쓰지 않는다. */
 data class PdfDraftSize(val widthMm: Double, val heightMm: Double)
 
+/** 선택 전체를 감싸는 월드 축 기준 경계(mm). */
+data class SelectionBounds(
+    val minX: Double,
+    val minY: Double,
+    val maxX: Double,
+    val maxY: Double,
+    val widthMm: Double,
+    val heightMm: Double,
+) {
+    val centerX: Double get() = (minX + maxX) / 2
+    val centerY: Double get() = (minY + maxY) / 2
+}
+
+enum class EntityKind(val id: String) {
+    Line("line"),
+    Circle("circle"),
+    Rectangle("rectangle"),
+    Arc("arc"),
+    Polyline("polyline"),
+    Text("text"),
+    Dimension("dimension"),
+    ;
+
+    companion object {
+        fun of(id: String): EntityKind? = entries.firstOrNull { it.id == id }
+    }
+}
+
+/** 하나만 고른 객체의 종류별 치수. 반올림하지 않은 값이다. */
+sealed interface EntityDetails {
+    val id: Long
+    val kind: EntityKind
+
+    data class Line(override val id: Long, val lengthMm: Double, val angleDeg: Double) : EntityDetails {
+        override val kind get() = EntityKind.Line
+    }
+
+    data class Circle(
+        override val id: Long,
+        val radiusMm: Double,
+        val circumferenceMm: Double,
+        val areaMm2: Double,
+    ) : EntityDetails {
+        override val kind get() = EntityKind.Circle
+    }
+
+    data class Rectangle(
+        override val id: Long,
+        val widthMm: Double,
+        val heightMm: Double,
+        val rotationDeg: Double,
+        val areaMm2: Double,
+    ) : EntityDetails {
+        override val kind get() = EntityKind.Rectangle
+    }
+
+    data class Arc(
+        override val id: Long,
+        val radiusMm: Double,
+        val sweepDeg: Double,
+        val arcLengthMm: Double,
+    ) : EntityDetails {
+        override val kind get() = EntityKind.Arc
+    }
+
+    /** @property areaMm2 열려 있으면 `null`. */
+    data class Polyline(
+        override val id: Long,
+        val vertexCount: Int,
+        val closed: Boolean,
+        val lengthMm: Double,
+        val areaMm2: Double?,
+    ) : EntityDetails {
+        override val kind get() = EntityKind.Polyline
+    }
+
+    data class Text(
+        override val id: Long,
+        val content: String,
+        val heightMm: Double,
+        val rotationDeg: Double,
+    ) : EntityDetails {
+        override val kind get() = EntityKind.Text
+    }
+
+    /** @property dimensionKind `linear`, `radius`, `angular`, `leader` 중 하나. */
+    data class Dimension(
+        override val id: Long,
+        val dimensionKind: String,
+        val displayValue: String,
+    ) : EntityDetails {
+        override val kind get() = EntityKind.Dimension
+    }
+}
+
+/**
+ * 속성 인스펙터가 보여 줄 선택 요약.
+ *
+ * @property layerId 공통 레이어. 서로 다르면 `null`.
+ * @property construction 공통 보조선 여부. 서로 다르면 `null`이며 거짓과 구분한다.
+ * @property entity 하나만 골랐을 때의 치수.
+ */
+data class SelectionSummary(
+    val count: Int,
+    val counts: Map<EntityKind, Int>,
+    val bounds: SelectionBounds,
+    val layerId: Long?,
+    val construction: Boolean?,
+    val entity: EntityDetails?,
+)
+
 data class CadHaptic(val id: Long, val kind: String)
 
 data class CadError(val code: String, val message: String, val field: String?, val id: Long = 0)
@@ -129,6 +242,8 @@ data class HudState(
     val zoomPxPerMm: Double = 0.0,
     /** 숨긴 것까지 포함한 문서 전체의 객체 수. [selection]의 크기와 다르다. */
     val entityCount: Int = 0,
+    /** 선택이 없거나 v0.7까지의 응답이면 `null`. */
+    val selectionSummary: SelectionSummary? = null,
 ) {
     /** PDF 영역을 지정하는 중이라 편집을 잠그는 상태. */
     val capturingPdf: Boolean get() = tool == CadTool.PdfArea
@@ -191,6 +306,55 @@ object CadJson {
         field = json.stringOrNull("field"),
         id = json.optLong("id"),
     )
+
+    /** 확장 필드라 형식이 어긋나면 요약만 버리고 HUD의 나머지는 살린다. */
+    private fun selectionSummary(data: JSONObject): SelectionSummary? = try {
+        data.objectOrNull("selectionSummary")?.run {
+            val counts = getJSONObject("counts")
+            SelectionSummary(
+                count = getInt("count"),
+                counts = EntityKind.entries.filter { counts.has(it.id) }.associateWith { counts.getInt(it.id) },
+                bounds = getJSONObject("bounds").run {
+                    SelectionBounds(
+                        getDouble("minX"), getDouble("minY"), getDouble("maxX"), getDouble("maxY"),
+                        getDouble("widthMm"), getDouble("heightMm"),
+                    )
+                },
+                layerId = if (isNull("layerId")) null else getLong("layerId"),
+                construction = if (isNull("construction")) null else getBoolean("construction"),
+                entity = objectOrNull("entity")?.let(::entityDetails),
+            )
+        }
+    } catch (_: JSONException) {
+        null
+    }
+
+    private fun entityDetails(json: JSONObject): EntityDetails? = json.run {
+        val id = getLong("id")
+        when (EntityKind.of(getString("kind"))) {
+            EntityKind.Line -> EntityDetails.Line(id, getDouble("lengthMm"), getDouble("angleDeg"))
+            EntityKind.Circle ->
+                EntityDetails.Circle(id, getDouble("radiusMm"), getDouble("circumferenceMm"), getDouble("areaMm2"))
+
+            EntityKind.Rectangle -> EntityDetails.Rectangle(
+                id, getDouble("widthMm"), getDouble("heightMm"), getDouble("rotationDeg"), getDouble("areaMm2"),
+            )
+
+            EntityKind.Arc ->
+                EntityDetails.Arc(id, getDouble("radiusMm"), getDouble("sweepDeg"), getDouble("arcLengthMm"))
+
+            EntityKind.Polyline -> EntityDetails.Polyline(
+                id, getInt("vertexCount"), getBoolean("closed"), getDouble("lengthMm"),
+                if (isNull("areaMm2")) null else getDouble("areaMm2"),
+            )
+
+            EntityKind.Text ->
+                EntityDetails.Text(id, getString("content"), getDouble("heightMm"), getDouble("rotationDeg"))
+
+            EntityKind.Dimension -> EntityDetails.Dimension(id, getString("dimensionKind"), getString("displayValue"))
+            null -> null
+        }
+    }
 
     /** 형식이 잘못됐거나 버전이 다른 응답은 예외 대신 실패 응답으로 바꾼다. */
     fun response(text: String): CadResponse = try {
@@ -256,6 +420,7 @@ object CadJson {
                 zoomPxPerMm = data.finiteOrNull("zoomPxPerMm")?.takeIf { it > 0.0 } ?: 0.0,
                 entityCount = data.finiteOrNull("entityCount")
                     ?.takeIf { it in 0.0..Int.MAX_VALUE.toDouble() && it % 1.0 == 0.0 }?.toInt() ?: 0,
+                selectionSummary = selectionSummary(data),
             )
         } catch (_: JSONException) {
             null

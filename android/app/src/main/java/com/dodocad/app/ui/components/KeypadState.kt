@@ -51,15 +51,20 @@ data class KeypadState(
      * 확정할 값을 제출 순서대로 돌려준다. 완성되지 않은 값이면 `null`.
      *
      * 좌표는 벡터 입력을 대체하므로 단독으로, 길이와 각도는 방향을 먼저 고정하도록 각도부터 보낸다.
+     *
+     * @param anyLength 모따기처럼 0도 받는 도구면 참. 음수를 거절하는 이유는 네이티브가 알린다.
      */
-    fun submission(): List<Pair<DimensionField, String>>? {
+    fun submission(anyLength: Boolean = false): List<Pair<DimensionField, String>>? {
         val selected = when (current) {
             DimensionField.Length, DimensionField.Angle ->
                 listOf(DimensionField.Angle, DimensionField.Length).filter { it in fields && (it == current || it in edited) }
 
             else -> listOf(current)
         }
-        return selected.map { it to values[it].orEmpty() }.takeIf { list -> list.all { (f, v) -> isComplete(f, v) } }
+        return selected.map { it to values[it].orEmpty() }.takeIf { list ->
+            // 부호를 가리지 않는 길이는 각도와 같은 규칙으로 읽는다.
+            list.all { (f, v) -> isComplete(if (anyLength && f == DimensionField.Length) DimensionField.Angle else f, v) }
+        }
     }
 
     private val prefix: String get() = if (current == DimensionField.Relative) "@" else ""

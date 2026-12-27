@@ -18,6 +18,7 @@ sealed interface CadShortcut {
     data object Fit : CadShortcut
     data object ToggleGridSnap : CadShortcut
     data object Settings : CadShortcut
+    data object SelectAll : CadShortcut
     data class Solid(val solid: Boolean) : CadShortcut
     data class Tool(val tab: ToolTab, val tool: CadTool) : CadShortcut
 
@@ -26,6 +27,8 @@ sealed interface CadShortcut {
 }
 
 object CadKeyboardShortcuts {
+    private val PLAN_ONLY = setOf(CadTool.Extend, CadTool.Chamfer)
+
     /**
      * 키 조합을 명령으로 바꾼다. 정하지 않은 조합은 `null`.
      *
@@ -44,6 +47,7 @@ object CadKeyboardShortcuts {
             KeyEvent.KEYCODE_Z -> if (shift) CadShortcut.Redo else CadShortcut.Undo
             KeyEvent.KEYCODE_Y -> CadShortcut.Redo.takeUnless { shift }
             KeyEvent.KEYCODE_COMMA -> CadShortcut.Settings.takeUnless { shift }
+            KeyEvent.KEYCODE_A -> CadShortcut.SelectAll.takeUnless { shift }
             else -> null
         }
 
@@ -66,6 +70,8 @@ object CadKeyboardShortcuts {
         KeyEvent.KEYCODE_T -> CadShortcut.Tool(ToolTab.Draw, CadTool.Text)
         KeyEvent.KEYCODE_M -> CadShortcut.Tool(ToolTab.Edit, CadTool.Move)
         KeyEvent.KEYCODE_S -> CadShortcut.Tool(ToolTab.Edit, CadTool.Scale)
+        KeyEvent.KEYCODE_E -> CadShortcut.Tool(ToolTab.Edit, CadTool.Extend)
+        KeyEvent.KEYCODE_K -> CadShortcut.Tool(ToolTab.Edit, CadTool.Chamfer)
         else -> null
     }
 
@@ -85,6 +91,9 @@ object CadKeyboardShortcuts {
     fun allowed(shortcut: CadShortcut, state: CadUiState): Boolean {
         val hud = state.hud
         if (state.failed || state.opening || state.placingText || hud.textPrompt != null) return false
+        if (state.arrayOpen || state.confirmingDraft) return false
+        // 입력란이 쓰지 않은 조합(예: Meta+A)이 도면을 바꾸지 않게 한다.
+        if (state.typing) return shortcut == CadShortcut.Back
         if (hud.capturingPdf) return shortcut == CadShortcut.Back || shortcut == CadShortcut.Fit
         return when (shortcut) {
             CadShortcut.Undo -> hud.canUndo
@@ -95,7 +104,12 @@ object CadKeyboardShortcuts {
             CadShortcut.Settings -> !state.busy && !state.confirmingDiscard && !state.settingsOpen
             is CadShortcut.Solid -> shortcut.solid != hud.solid
             is CadShortcut.Keypad -> state.panel == CadPanel.Keypad
-            CadShortcut.Fit, is CadShortcut.Tool -> true
+            CadShortcut.SelectAll ->
+                !hud.solid && !state.acting && !state.confirmingDiscard && !state.settingsOpen
+
+            // 연장과 모따기는 2D 전용이다. 이전부터 있던 도구는 2D로 돌아가며 시작한다.
+            is CadShortcut.Tool -> !hud.solid || shortcut.tool !in PLAN_ONLY
+            CadShortcut.Fit -> true
         }
     }
 }
@@ -126,7 +140,8 @@ fun CadViewModel.onShortcutKey(event: KeyEvent, accept: (CadShortcut) -> Boolean
         CadShortcut.ToggleGridSnap -> setSnap(SnapKind.Grid, SnapKind.Grid !in current.hud.enabledSnaps)
         is CadShortcut.Solid -> setSolid(shortcut.solid)
         is CadShortcut.Keypad -> pressKeypad(shortcut.key)
-        is CadShortcut.Tool -> {
+        CadShortcut.SelectAll -> selectAll()
+        is CadShortcut.Tool -> guardDraft {
             selectTab(shortcut.tab)
             selectTool(shortcut.tool)
         }

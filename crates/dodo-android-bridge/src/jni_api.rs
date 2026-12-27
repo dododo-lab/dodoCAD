@@ -45,6 +45,7 @@ const METHODS: &[NativeMethod] = methods![
     [fn native_export_pdf(handle: jlong) -> jbyte[]]
     [fn native_import_dwg(handle: jlong, data: jbyte[]) -> JString]
     [fn native_export_pdf_with_options(handle: jlong, options_json: JString) -> jbyte[]]
+    [fn native_execute_action(handle: jlong, action_json: JString) -> JString]
 ];
 
 /// 라이브러리를 읽을 때 모든 메서드를 등록한다. Kotlin 선언과 이름·시그니처가 하나라도 다르면
@@ -212,6 +213,16 @@ fn native_export_pdf_with_options<'l>(
     bytes(env, engine::export(handle, move |s| s.export_pdf_with_options(&options)))
 }
 
+fn native_execute_action<'l>(
+    env: &mut Env<'l>,
+    _: JObject<'l>,
+    handle: jlong,
+    action_json: JString<'l>,
+) -> R<JString<'l>> {
+    let action = action_json.try_to_string(env)?;
+    env.new_string(engine::request(handle, move |s| s.execute_action(&action).map(engine::changed)))
+}
+
 fn native_export_document<'l>(env: &mut Env<'l>, _: JObject<'l>, handle: jlong) -> R<JByteArray<'l>> {
     bytes(env, engine::export(handle, |s| s.export_document()))
 }
@@ -273,9 +284,9 @@ fn native_set_grid_step<'l>(env: &mut Env<'l>, _: JObject<'l>, handle: jlong, st
 
 #[cfg(test)]
 mod tests {
-    /// 계약 v1.4의 메서드 수. 하나라도 빠지면 Kotlin 선언이 호출 시점에야 실패한다.
+    /// 계약 v1.5의 메서드 수. 하나라도 빠지면 Kotlin 선언이 호출 시점에야 실패한다.
     #[test]
     fn registers_every_contract_method() {
-        assert_eq!(super::METHODS.len(), 28);
+        assert_eq!(super::METHODS.len(), 29);
     }
 }

@@ -13,6 +13,11 @@ data class CadTouchEvent(
     /** `MotionEvent.getButtonState()` 전체. */
     val buttonState: Int = 0,
 ) {
+    /** 두 손가락이나 탐색 버튼으로 화면만 옮기는 입력인지. 네이티브의 판정과 같다. */
+    val navigates: Boolean
+        get() = pointers.count { it.tool != "stylus" && it.tool != "eraser" } >= 2 ||
+            (buttonState and NAVIGATION_BUTTONS != 0 && pointers.any { it.tool != "finger" && it.tool != "unknown" })
+
     fun toJson(): String = buildString(96 + pointers.size * 80) {
         append("{\"version\":1,\"action\":\"").append(action)
         append("\",\"changedId\":").append(changedId)
@@ -38,5 +43,8 @@ data class CadTouchEvent(
 
     companion object {
         const val SCROLL = "scroll"
+
+        /** SECONDARY | TERTIARY | STYLUS_PRIMARY | STYLUS_SECONDARY. */
+        private const val NAVIGATION_BUTTONS = 0x02 or 0x04 or 0x20 or 0x40
     }
 }

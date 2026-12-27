@@ -14,7 +14,11 @@ use dodo_core::{
 use dodo_render::{Cursor, Frame, Loupe, Overlay, PdfCaptureOverlay, Scene2D, Scene3D, SelectionBox};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+mod actions;
+mod summary;
 
 type ApiResult<T = ()> = Result<T, ApiError>;
 
@@ -34,6 +38,8 @@ const MAX_PLAN_FILL_ENTITIES: usize = 5_000;
 /// 배율 드래그의 시작점은 기준점에서 이만큼 떨어져야 비율이 안정적이다.
 const SCALE_START_DP: f64 = 4.0;
 const DEFAULT_TEXT_HEIGHT_MM: f64 = 5.0;
+/// 길이를 입력하지 않았을 때의 모깎기 반경과 모따기 거리.
+const DEFAULT_CORNER_MM: f64 = 5.0;
 /// 스크롤 한 칸의 배율은 `exp(SCROLL_ZOOM)`이다.
 const SCROLL_ZOOM: f64 = 0.15;
 /// 이 값 이하의 폭이나 높이는 PDF 영역으로 받지 않는다(mm).
@@ -55,7 +61,9 @@ pub enum Tool {
     Mirror,
     Offset,
     Trim,
+    Extend,
     Fillet,
+    Chamfer,
     Delete,
     Distance,
     Angle,
@@ -69,7 +77,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [(Self, &'static str); 24] = [
+    pub const ALL: [(Self, &'static str); 26] = [
         (Self::Select, "select"),
         (Self::Line, "line"),
         (Self::Polyline, "polyline"),
@@ -84,7 +92,9 @@ impl Tool {
         (Self::Mirror, "mirror"),
         (Self::Offset, "offset"),
         (Self::Trim, "trim"),
+        (Self::Extend, "extend"),
         (Self::Fillet, "fillet"),
+        (Self::Chamfer, "chamfer"),
         (Self::Delete, "delete"),
         (Self::Distance, "distance"),
         (Self::Angle, "angle"),
@@ -267,6 +277,7 @@ pub struct Session {
     fitted: bool,
     camera_3d: Option<Camera3D>,
     solid: Option<Solid>,
+    summary: RefCell<Option<summary::Cache>>,
     gesture: Gesture,
     offset: PointerOffset,
     aim: Option<Aim>,
@@ -316,6 +327,7 @@ impl Session {
             fitted: false,
             camera_3d: None,
             solid: None,
+            summary: RefCell::default(),
             gesture: Gesture::Idle,
             offset: PointerOffset::default(),
             aim: None,
@@ -1338,6 +1350,11 @@ impl Session {
                 self.editor.execute(Command::Trim { id, pick: p })?;
                 self.buzz("confirm");
             }
+            Tool::Extend => {
+                let id = self.pick(p)?;
+                self.editor.execute(Command::Extend { id, pick: p })?;
+                self.buzz("confirm");
+            }
             Tool::Delete => {
                 let ids = vec![self.pick(p)?];
                 self.editor.execute(Command::Delete { ids })?;
@@ -1360,15 +1377,26 @@ impl Session {
                 self.editor.select([]);
                 self.buzz("confirm");
             }
-            Tool::Fillet => {
+            Tool::Fillet | Tool::Chamfer => {
+                let chamfer = self.tool == Tool::Chamfer;
                 let id = self.pick(p)?;
                 let Some(&(first, pick_first)) = self.picks.first() else {
+                    // 거리를 고쳐 다시 시도하는 동안 첫 선택을 유지하므로 쓸 수 없는 형상은 여기서 막는다.
+                    if chamfer && !self.doc().entity(id).is_some_and(|e| matches!(e.geometry, Geometry::Line { .. })) {
+                        return Err(ApiError::new(ErrorCode::InvalidDimension, "모따기할 직선을 선택하세요"));
+                    }
                     self.picks.push((id, p));
                     return Ok(());
                 };
+                let size = self.length.unwrap_or(DEFAULT_CORNER_MM);
+                let command = if chamfer {
+                    Command::Chamfer { first, pick_first, second: id, pick_second: p, distance: size }
+                } else {
+                    self.picks.clear();
+                    Command::Fillet { first, pick_first, second: id, pick_second: p, radius: size }
+                };
+                self.editor.execute(command)?;
                 self.picks.clear();
-                let radius = self.length.unwrap_or(5.0);
-                self.editor.execute(Command::Fillet { first, pick_first, second: id, pick_second: p, radius })?;
                 self.buzz("confirm");
             }
             Tool::Angle => {
@@ -1483,7 +1511,11 @@ impl Session {
             }
             "length" => {
                 let v = number(value)?;
-                if v <= 0.0 {
+                if self.tool == Tool::Chamfer {
+                    if v < 0.0 {
+                        return Err(ApiError::field(field, "모따기 거리는 0 이상이어야 합니다"));
+                    }
+                } else if v <= 0.0 {
                     return Err(ApiError::field(field, "길이는 양수여야 합니다"));
                 }
                 self.submit_length(v).map_err(attach)
@@ -1544,7 +1576,7 @@ impl Session {
                     return Ok(());
                 }
             }
-            (None, Tool::Offset | Tool::Fillet) => {
+            (None, Tool::Offset | Tool::Fillet | Tool::Chamfer) => {
                 self.length = Some(length);
                 return Ok(());
             }
@@ -1651,10 +1683,34 @@ impl Session {
             let distance = self.length.unwrap_or_else(|| e.geometry.distance(aim.point));
             preview.extend(edit::offset(&e.geometry, distance, aim.point).ok());
         }
+        let (mut extension, mut markers) = (vec![], vec![]);
+        if let (Some(id), Some(aim)) = (self.hover, aim) {
+            match (self.tool, self.picks.first()) {
+                (Tool::Extend, _) => {
+                    if let Ok(e) = edit::extend(self.doc(), id, aim.point) {
+                        markers.push(e.added.end());
+                        extension.push(Geometry::from_seg(&e.added));
+                    }
+                }
+                (Tool::Chamfer, Some(&(first, pick))) if first != id => {
+                    let distance = self.length.unwrap_or(DEFAULT_CORNER_MM);
+                    if let (Some(a), Some(b)) = (self.doc().entity(first), self.doc().entity(id))
+                        && let Ok(c) = edit::chamfer(&a.geometry, pick, &b.geometry, aim.point, distance)
+                    {
+                        markers.extend(c.cuts);
+                        preview.extend([c.first, c.second]);
+                        preview.extend(c.link);
+                    }
+                }
+                _ => {}
+            }
+        }
         let constrained = aim.and_then(|a| a.snap).is_some_and(|s| matches!(s.kind, SnapKind::Ortho | SnapKind::Polar));
         Overlay {
             preview,
             ghost: ghost.into_iter().flatten().collect(),
+            extension,
+            markers,
             base_point: reference.filter(|_| self.tool.transforms()).or(self.text_prompt),
             axis: aim.filter(|_| self.tool == Tool::Mirror).and_then(|a| Some((reference?, a.point))),
             cursor: aim.map(|a| Cursor {
@@ -1719,6 +1775,7 @@ impl Session {
             }
             (Some((a, b)), _) => json!({"field": "length", "value": format!("{:.2}", a.distance(b))}),
             (None, Some(v)) => json!({"field": "length", "value": v.to_string()}),
+            _ if self.tool == Tool::Chamfer => json!({"field": "length", "value": DEFAULT_CORNER_MM.to_string()}),
             _ => Value::Null,
         };
         let history = self.editor.history();
@@ -1733,6 +1790,7 @@ impl Session {
             "snap": self.aim.and_then(|a| a.snap).map(|s| json!({"kind": s.kind.name(), "entityId": s.entity})),
             "enabledSnaps": self.snaps.enabled().map(SnapKind::name).collect::<Vec<_>>(),
             "selection": self.editor.selection(),
+            "selectionSummary": self.selection_summary(),
             "dimension": dimension,
             "heightMm": self.doc().height_mm(),
             "gridStepMm": self.doc().grid_step_mm(),

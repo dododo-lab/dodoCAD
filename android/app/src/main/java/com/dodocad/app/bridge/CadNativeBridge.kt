@@ -6,7 +6,7 @@ import com.dodocad.app.NativeBridge
 /**
  * 네이티브 세션 하나를 소유하는 타입 안전 래퍼.
  *
- * `submit…`, `import…`, `export…`, `…Layer`, `setGridStep`은 렌더 스레드의 응답을 기다리므로 UI 스레드에서 호출하지 않는다.
+ * `submit…`, `import…`, `export…`, `…Layer`, `setGridStep`, `executeAction`은 렌더 스레드의 응답을 기다리므로 UI 스레드에서 호출하지 않는다.
  * [surfaceDestroyed]는 계약상 정리가 끝날 때까지 기다려야 하므로 예외다.
  */
 class CadNativeBridge private constructor(private val handle: Long) {
@@ -59,6 +59,10 @@ class CadNativeBridge private constructor(private val handle: Long) {
     fun deleteLayer(layerId: Long): CadResponse = CadJson.response(NativeBridge.nativeDeleteLayer(handle, layerId))
 
     fun setGridStep(stepMm: Double): CadResponse = CadJson.response(NativeBridge.nativeSetGridStep(handle, stepMm))
+
+    /** 선택·속성·배열 요청. JSON은 [com.dodocad.app.viewmodel.CadActions]로 만든다. */
+    fun executeAction(actionJson: String): CadResponse =
+        CadJson.response(NativeBridge.nativeExecuteAction(handle, actionJson))
 
     fun importDxf(data: ByteArray): CadResponse = CadJson.response(NativeBridge.nativeImportDxf(handle, data))
 

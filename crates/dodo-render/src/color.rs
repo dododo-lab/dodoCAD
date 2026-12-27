@@ -14,6 +14,7 @@ pub const HIGHLIGHT: u32 = 0xFFF28C;
 pub const PRIMARY: u32 = 0x50E4CF;
 pub const TRACKING: u32 = 0xF1B971;
 pub const MIRROR_AXIS: u32 = 0x71CEFF;
+pub const EDIT_POINT: u32 = 0x71CEFF;
 pub const CROSSHAIR: u32 = 0xE7F2FF;
 pub const PROFILE_FILL: u32 = 0x274862;
 pub const WINDOW_BOX: u32 = 0x529FFF;

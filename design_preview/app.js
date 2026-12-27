@@ -1,6 +1,9 @@
 'use strict';
 const $=id=>document.getElementById(id), canvas=document.querySelector('canvas'), c=canvas.getContext('2d');
 const icons={
+ 연장:'M20 3V21M3 12H9M12 12H17M14 9L17 12L14 15',
+ 모따기:'M4 21V12L12 4H21M4 8V4H8',
+ 속성:'M5 4H19V20H5ZM9 9H15M9 13H15M9 17H12',
 PDF:'M5 3H14L19 8V21H5ZM14 3V8H19M12 10V17M9 14L12 17L15 14',
 문자:'M4 7V4h16v3M12 4v16M8 20h8',배율:'M3 12V3h18v18h-9M3 14h7v7H3ZM12 12l5-5m-5 0h5v5',대칭:'M12 2v20M8 5L2 19h6ZM16 5l6 14h-6Z',
 세로:'M6 2H18V22H6Z M11 19h2',가로:'M2 6H22V18H2Z M19 11v2',태블릿:'M2 4H22V20H2Z M10 17h4',
@@ -60,10 +63,13 @@ try{
   prefs.snaps=snapNames.filter(x=>stored.snaps.includes(x)&&!(x==='극좌표'&&stored.snaps.includes('직교')));
  }
 }catch{}
-const tabs={Draw:['선택','선','폴리선','원','호','사각형','문자'],Edit:['이동','복사','회전','배율','대칭','옵셋','자르기','모깎기','삭제'],Measure:['거리','각도','반경','면적'],'3D':['돌출','오빗','맞춤']};
+const tabs={Draw:['선택','선','폴리선','원','호','사각형','문자'],Edit:['이동','복사','회전','배율','대칭','옵셋','자르기','연장','모깎기','모따기','삭제'],Measure:['거리','각도','반경','면적'],'3D':['돌출','오빗','맞춤']};
 const palette=['#DCEAFA','#71CEFF','#F1B971','#50E4CF','#ACBBD0','#C19AFF','#EB96CF','#FFF28C'];
 let layers=['외곽','볼트 홀','중심선','치수'].map((name,id)=>({id,name,color:palette[id],show:true,lock:false}));
 let items=layers.map(l=>({layer:l.id,m:[1,0,0,1,0,0]})),active=0,nextId=4;
+let allSelected=false,chamferFirst=false,distanceMm=5,previousLength='70';
+const chosen=i=>allSelected?layer(i).show&&!layer(i).lock:selected===i;
+const selection=()=>items.map((_,i)=>i).filter(chosen);
 let stepMm=10,base=null,ghost=null,drag=null;
 const holes=[[-60,-25],[60,-25],[60,25],[-60,25]], corners=[[-68,-45],[68,-45],[80,-33],[80,33],[68,45],[-68,45],[-80,33],[-80,-33]];
 const snaps=[], add=(x,y,type,i=0)=>snaps.push({x,y,type,i});
@@ -107,7 +113,12 @@ function setHeight(value){
 }
 function fit(){zoom=1;dx=dy=0;yaw=.55;pitch=.82;point=snap=null;paint()}
 function choose(t,k=tabs[t][0]){
- if(!expanded)inspector='';
+ chamferFirst=false;
+ if(tool==='모따기'&&k!=='모따기')values[0]=previousLength;
+ if(k==='모따기'){if(tool!=='모따기')previousLength=values[0];field=0;values[0]=String(distanceMm)}
+
+ if(allSelected||['연장','모따기'].includes(k)){allSelected=false;selected=-1}
+ if(!expanded||t==='3D'&&inspector==='속성')inspector='';
  const returning=is3()&&t!=='3D'&&camera2D;
  if(is3()!==(t==='3D')){
   fresh=true;point=snap=null;
@@ -133,6 +144,11 @@ function ui(){
  const rail=$('rail');rail.replaceChildren();
  button(rail,'맞춤',fit);button(rail,'격자',()=>{grid=!grid;ui()},grid);
  if(!is3())button(rail,'입력',commandInput,inspector==='입력');
+ if(!expanded&&!is3()){
+  const b=button(rail,'속성',()=>panel('속성'),inspector==='속성');
+  if(selection().length)b.setAttribute('aria-label','속성, '+selection().length+'개 선택');
+  b.classList.toggle('marked',selection().length>0)
+ }
  $('tabs').replaceChildren();$('tools').replaceChildren();
  for(const [t,label] of Object.entries({Draw:'그리기',Edit:'편집',Measure:'측정','3D':'3D'}))button($('tabs'),label,()=>choose(t),tab===t,label,t);
  for(const k of tabs[tab])button($('tools'),k,()=>choose(tab,k),tool===k,k);
@@ -147,7 +163,7 @@ function ui(){
 }
 let fresh=false;
 function panel(p){
- if(p==='레이어'||p==='입력'){
+ if(p==='레이어'||p==='입력'||p==='속성'){
   popup='';lastPanel=p;inspector=inspector===p?'':p;fresh=p==='입력'
  }else if(p||popup){
   popup=popup===p?'':p;if(!expanded)inspector=''
@@ -156,7 +172,7 @@ function panel(p){
 }
 const snapshot=()=>JSON.stringify({layers,items,active});
 function save(){past.push(snapshot());future.length=0}
-function resetEdit(){base=ghost=drag=null;point=snap=null;selected=-1}
+function resetEdit(){allSelected=chamferFirst=false;base=ghost=drag=null;point=snap=null;selected=-1}
 function historyStep(a,b){
  if(!a.length)return;
  b.push(snapshot());
@@ -229,11 +245,18 @@ function renderSheet(p,popup){
  function row(text){const d=document.createElement('div');d.append(document.createElement('span'));d.firstChild.textContent=text;p.append(d);return d}
  if(tablet&&p===$(expanded?'dock':'panel')&&inspector){
  const head=row('');head.replaceChildren();head.className='inspector';
- for(const [id,label] of [['레이어','레이어'],['입력','키패드']]){
-  button(head,label,()=>{if(inspector!==id)panel(id)},id===inspector,label,id)
+ for(const [id,label] of [['레이어','레이어'],['속성','속성'],['입력','키패드']]){
+  const b=button(head,label,()=>{
+   if(inspector!==id){panel(id);document.querySelector('.inspector .active')?.focus()}
+  },id===inspector,label,'');
+  if(id==='속성'){
+   b.disabled=is3();
+   if(selection().length){b.classList.add('marked');b.setAttribute('aria-label','속성, '+selection().length+'개 선택')}
+  }
  }
  button(head,'접기',()=>{inspector='';ui()})
  }else button(row(popup==='입력'?'치수 미리보기':popup),'닫기',()=>panel(''));
+ if(popup==='속성')renderProperties(p);
  if(popup==='레이어'){
  button(p,'레이어 추가',addLayer,false,'＋ 레이어 추가').className='add';
  for(const l of layers){
@@ -291,7 +314,8 @@ function input(k){
  if(k==='Tab'){field=(field+1)%4;fresh=true;}
  else if(k==='Enter'){
  const parts=v.replace(/^@/,'').split(',');
- if(parts.length!==(field<2?1:2)||parts.some(x=>!x||!Number.isFinite(+x))||(!field&&+v<=0)){document.querySelector('.value span').textContent='입력값 확인';return}
+ if(parts.length!==(field<2?1:2)||parts.some(x=>!x||!Number.isFinite(+x))||(!field&&(tool==='모따기'?+v<0:+v<=0))){document.querySelector('.value span').textContent='입력값 확인';return}
+ if(tool==='모따기'&&!field)distanceMm=+v;
  panel('');return
  }else{
  if(fresh&&k!=='⌫')v=field===3?'@':'';
@@ -304,11 +328,23 @@ function input(k){
 }
 document.onkeydown=e=>{
  if(!launch.hidden){if(e.key==="Escape")finishLaunch();return}
- if(dialog.open||$('settings').open||$('pdfFile').open)return;
+ if(e.target.matches('.inspector button:not(:last-child),#arrayDialog nav button')&&['ArrowRight','ArrowLeft'].includes(e.key)){
+  e.preventDefault();
+  const group=e.target.parentElement;
+  const buttons=[...group.querySelectorAll('button:enabled')].filter(b=>!b.matches('.inspector button:last-child'));
+  buttons[(buttons.indexOf(e.target)+(e.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length].focus();
+  return
+ }
+ if(document.querySelector('dialog[open]')||e.isComposing||e.target.matches('input,textarea,select'))return;
  if(areaMode){if(e.key==='Escape')finishArea(false);return}
+ if(!is3()&&!popup&&!e.altKey&&!e.shiftKey){
+  const key=e.key.toLowerCase(),cmd=e.ctrlKey||e.metaKey;
+  if(cmd&&key==='a'){e.preventDefault();if(!e.repeat)selectAll();return}
+  if(!cmd&&['e','k'].includes(key)){if(!e.repeat)choose('Edit',key==='e'?'연장':'모따기');return}
+ }
  if(e.ctrlKey&&e.key===','&&!e.altKey&&!e.shiftKey){e.preventDefault();if(!e.repeat)openPrefs();return}
  if(e.key==='Escape'){if(popup||inspector)panel('');else choose('Draw','선택')}
- else if(!popup&&inspector==='입력'&&/^(Backspace|Tab|Enter|[0-9.,-])$/.test(e.key)){e.preventDefault();input(e.key==='Backspace'?'⌫':e.key)}
+ else if(!popup&&inspector==='입력'&&!e.target.closest('.inspector')&&/^(Backspace|Tab|Enter|[0-9.,-])$/.test(e.key)){e.preventDefault();input(e.key==='Backspace'?'⌫':e.key)}
 };
 $('coords').onclick=commandInput;
 document.querySelector('input').oninput=e=>setHeight(+e.target.value);
@@ -338,7 +374,7 @@ corners.forEach(p=>outer.lineTo(...p));outer.closePath();
 slot.arc(24,0,11,-Math.PI/2,Math.PI/2);slot.arc(-24,0,11,Math.PI/2,Math.PI*1.5);slot.closePath();
 for(const [x,y] of holes)for(const [p,r] of [[bore,7],[ring,11]]){p.moveTo(x+r,y);p.arc(x,y,r,0,tau);p.closePath()}
 function compound(...paths){const p=new Path2D();for(const path of paths)p.addPath(path);return p}
-function color(i){return layer(i).lock?'#718399':selected===i?'#fff28c':layer(i).color}
+function color(i){return layer(i).lock?'#718399':chosen(i)?'#fff28c':layer(i).color}
 function dim(a,b,offset,label){
  const col=color(3),[x,y]=screen(...a),[u,v]=screen(...b),len=Math.hypot(u-x,v-y);
  c.save();c.translate(x,y);c.rotate(Math.atan2(v-y,u-x));
@@ -358,7 +394,7 @@ function sample(group,m){
  }
  for(const [p,i,w] of [[outer,0,2],[slot,0,2],[ring,1,1.4],[bore,1,2]]){
  if(i!==group)continue;
- c.strokeStyle=color(i);c.lineWidth=(selected===i?3:w)/s;c.stroke(p)}
+ c.strokeStyle=color(i);c.lineWidth=(chosen(i)?3:w)/s;c.stroke(p)}
  c.restore();
  if(group===2){
  const center=(a,b)=>line(screen(...a),screen(...b),color(2),1,[12,4,2,4]);
@@ -400,6 +436,8 @@ function scaleForm(){
 }
 function commandInput(){if(tool==='배율'&&base)scaleForm();else panel('입력')}
 function instructions(){
+ if(tool==='연장')return '연장할 선·호·열린 폴리선 끝쪽을 탭하세요';
+ if(tool==='모따기')return (chamferFirst?'두 번째':'첫 번째')+' 선을 선택하세요 · '+distanceMm+' mm';
  if(tool==='문자')return '삽입 위치 지정';
  if(!editing())return '';
  if(selected<0)return '객체 선택';
@@ -438,7 +476,7 @@ function renderItem(i,m,preview=false){
   const [lines,w,h]=labelBox(t);
   c.fillStyle=color(i);c.textAlign='left';c.textBaseline='alphabetic';
   lines.forEach((l,j)=>c.fillText(l,0,j*h));
-  if(selected===i){c.strokeStyle=color(i);c.lineWidth=1/s;c.strokeRect(0,-t.size,w,h*lines.length)}
+  if(chosen(i)){c.strokeStyle=color(i);c.lineWidth=1/s;c.strokeRect(0,-t.size,w,h*lines.length)}
  }
  c.restore()
 }
@@ -454,6 +492,11 @@ function drawing(){
   c.fillStyle='#50e4cf';c.fillRect(a[0]-4,a[1]-4,8,8)
  }
  if(point){
+ if(tool==='연장'){
+  const [x,y]=point,dir=x<W/2?1:-1;
+  line([x,y],[x+dir*60,y],'#50e4cf',2,[6,4]);
+  line([x+dir*60,y-12],[x+dir*60,y+12],'#71ceff',2)
+ }
  const [x,y]=point,col=snap?colors[snap.type]:'#e7f2ff';
  line([x-21,y],[x+21,y],col);line([x,y-21],[x,y+21],col);
  c.strokeStyle=col;c.lineWidth=2;c.beginPath();
@@ -516,7 +559,7 @@ function paint(){
    $('hudSnap').style.setProperty('--dot',colors[snap.type]);
    $('hudSnap').textContent=snapLabel[snap.type]
   }
-  const count=selected>=0?'1개 선택':'';
+  const n=allSelected?selection().length:Number(selected>=0),count=n?n+'개 선택':'';
   if($('hudCount').textContent!==count){
    $('hudCount').hidden=!count;
    $('hudCount').textContent=count;
@@ -613,6 +656,11 @@ canvas.onpointerup=e=>{
  }
  if(!pointers.delete(e.pointerId)||navigating||is3()||pointers.size||!point)return;
  const p=world(point);
+ if(tool==='모따기'||tool==='연장'){
+  if(tool==='모따기')chamferFirst=!chamferFirst;
+  if(!chamferFirst)notifyPdf(tool+' 동작 미리보기 · 원본 유지');
+  paint();return
+ }
  if(tool==='문자'){writeText(p);return}
  if(editing()){
   if(selected<0){selected=hit(p);ui();return}
@@ -624,7 +672,7 @@ canvas.onpointerup=e=>{
  }
  if(!moved){
   const i=tool==='선택'?hit(p):snap?.i;
-  if(i>=0){selected=i;choose('Edit')}
+  if(i>=0){allSelected=false;selected=i;choose('Edit')}
  }
 };
 canvas.onpointercancel=e=>{pointers.delete(e.pointerId);if(areaMode&&!areaMode.done)areaMode.end=null;drag=ghost=point=snap=null;paint()};
@@ -637,7 +685,7 @@ new ResizeObserver(()=>{
  const d=window.devicePixelRatio||1;canvas.width=Math.round(W*d);canvas.height=Math.round(H*d);c.setTransform(d,0,0,d,0,0);paint()
 }).observe(canvas);
 layout();
-if(expanded)panel('레이어');
+if(expanded)panel('속성');
 new ResizeObserver(layout).observe(frame);
 
 // 한 번의 재생에 같은 시계를 공유하고 종료 즉시 원래 작업 화면으로 복귀한다.
@@ -783,7 +831,7 @@ function showSection(index){
   const guide=line('p','');guide.setAttribute('role','status');
   open.onclick=()=>guide.textContent='웹 시안 · Android에서 앱 정보 → 기본으로 열기를 확인하세요. 파일을 열 때 dodoCAD → 항상 항목이 보이면 선택하세요.';break}
  case 4:
-  line('p','dodoCAD V7 시안');
+  line('p','dodoCAD V8 시안');
   line('p','열기 · DWG (R12~R2018+), DXF, dodoCAD JSON');
   line('p','저장 · dodoCAD JSON　내보내기 · DXF, PDF, STL');
   line('button','설정 초기화').onclick=()=>{
@@ -965,3 +1013,153 @@ pdfFile.onclose=()=>{
  if(areaMode)finishArea(true);else choose('Draw','선택');
  notifyPdf('저장 미리보기를 마쳤습니다')
 };
+
+// 브래킷의 네 묶음과 사용자가 배치한 문자를 선택 단위로 사용한다.
+function selectAll(){
+ resetEdit();if(tool==='모따기')values[0]=previousLength;tab='Draw';tool='선택';
+ const ids=items.map((_,i)=>i).filter(i=>layer(i).show&&!layer(i).lock);
+ allSelected=ids.length>1;selected=ids.length===1?ids[0]:-1;
+ inspector=lastPanel='속성';ui()
+}
+function boundsOf(ids){
+ const points=ids.flatMap(i=>{
+  const t=items[i],m=matrix(i);
+  if(i===0)return corners.map(p=>mapPoint(m,...p));
+  if(i<4){
+   const [a,b]=[[0,0],[71,36],[90,52],[80,45]][i];
+   return [[a,b],[-a,b],[a,-b],[-a,-b]].map(p=>mapPoint(m,...p))
+  }
+  const [lines,w,h]=labelBox(t),y=-(lines.length-1)*h;
+  const local=m.translate(t.x,t.y).rotate(t.angle);
+  return [[0,y],[w,y],[0,t.size],[w,t.size]].map(p=>mapPoint(local,...p))
+ });
+ const axis=k=>{const values=points.map(p=>p[k]),lo=Math.min(...values),hi=Math.max(...values);return [hi-lo,(lo+hi)/2]};
+ const [width,cx]=axis(0),[height,cy]=axis(1);
+ return {width,height,cx,cy}
+}
+function numeric(host,name,title,value){
+ const label=document.createElement('label'),input=document.createElement('input');
+ label.textContent=title;input.type='number';input.step='any';input.required=true;
+ input.name=name;input.defaultValue=String(value);label.append(input);host.append(label);return input
+}
+function renderProperties(host){
+ const ids=selection(),n=ids.length,i=ids[0],t=items[i],box=document.createElement('form');
+ box.className='properties';host.append(box);
+ if(!n){
+  box.innerHTML='<h3>선택한 객체가 없습니다</h3><small>그리기 → 선택에서 도면의 외곽이나 볼트 홀을 탭하세요.</small>';
+  const all=button(box,'전체 선택 (Ctrl+A)',selectAll,false,'전체 선택 (Ctrl+A)','');
+  all.type='button';all.className='primary';
+  if(!items.some((_,j)=>layer(j).show&&!layer(j).lock)){
+   all.disabled=true;box.querySelector('small').textContent='선택할 수 있는 객체가 없습니다.'
+  }
+  return
+ }
+ const kind=j=>['사각형','원','직선','치수'][j]||'문자';
+ const bounds=boundsOf(ids),fmt=x=>x.toFixed(2);
+ box.innerHTML='<h3></h3><div class="summary"></div><small>전체 경계</small><strong>'+fmt(bounds.width)+' × '+fmt(bounds.height)+' mm</strong>'+
+ '<label>소속 레이어<div><i></i><select aria-label="소속 레이어"></select></div></label>'+
+ '<label class="switch"><input type="checkbox">보조선 <small></small></label><small>보조선은 돌출 단면에서 제외됩니다.</small>'+
+ '<div class="pair"></div><small role="alert"></small>';
+ box.querySelector('h3').textContent=n>1?n+'개 선택':kind(i);
+ const chips=box.querySelector('.summary');
+ for(const k of new Set(ids.map(kind))){
+  const chip=document.createElement('b');
+  chip.textContent=n>1?k+' '+ids.filter(j=>kind(j)===k).length+'개':layersOfSample(i);
+  chips.append(chip)
+ }
+ function layersOfSample(j){return ['외곽 묶음','볼트 홀 묶음','중심선 묶음','치수 묶음'][j]||'여러 줄 입력 가능'}
+ const list=box.querySelector('select'),check=box.querySelector('input'),mixed=ids.some(j=>items[j].layer!==t.layer);
+ if(mixed)list.add(new Option('혼합','',true,true));
+ for(const l of layers){
+  const opt=new Option(l.name+(l.lock?' · 잠김':!l.show?' · 숨김':''),l.id,false,!mixed&&l.id===t.layer);
+  opt.disabled=l.lock||!l.show;list.add(opt)
+ }
+ box.querySelector('i').style.background=mixed?'#8896a4':layer(i).color;
+ check.checked=!!t.construction;check.indeterminate=ids.some(j=>!!items[j].construction!==check.checked);
+ box.querySelector('.switch small').textContent=check.indeterminate?'혼합':check.checked?'켜짐':'꺼짐';
+ function batch(key,value){
+  save();for(const j of ids)items[j][key]=value;
+  ui();document.querySelector('.properties '+(key==='layer'?'select':'input')).focus()
+ }
+ list.onchange=()=>{if(list.value!=='')batch('layer',+list.value)};
+ check.onchange=()=>batch('construction',ids.some(j=>!!items[j].construction!==!!t.construction)||check.checked);
+ const pair=box.querySelector('.pair'),error=box.querySelector('[role=alert]');
+ const m=matrix(i),scale=Math.hypot(m.a,m.b),angle=Math.atan2(m.b,m.a)*180/Math.PI;
+ const fields=[];
+ function field(name,title,value){
+  const el=numeric(pair,name,title,+value.toFixed(6));fields.push(el)
+ }
+ if(n===1){
+  if(i===0){field('w','가로 (mm)',160*scale);field('h','세로 (mm)',90*Math.hypot(m.c,m.d));field('angle','회전 (°)',angle)}
+  if(i===1)field('r','반지름 (mm)',7*scale);
+  if(i===2){field('length','길이 (mm)',180*scale);field('angle','각도 (°)',angle)}
+  if(i===3)pair.textContent='선형 치수 · 160 mm';
+  if(i>=4){
+   pair.innerHTML='<label>내용<textarea rows="3"></textarea></label>';
+   const content=pair.querySelector('textarea');content.defaultValue=t.content;fields.push(content);
+   field('height','높이 (mm)',t.size);field('angle','회전 (°)',t.angle)
+  }
+ }
+ if(n===1&&i<2){
+  const info=document.createElement('small');
+  info.textContent=i===0?'면적 '+fmt(160*90*Math.abs(m.a*m.d-m.b*m.c))+' mm²':
+   '둘레 '+fmt(tau*7*scale)+' mm · 면적 '+fmt(Math.PI*(7*scale)**2)+' mm²';
+  pair.after(info)
+ }
+ const apply=document.createElement('button');apply.className='primary';apply.textContent='적용';apply.disabled=true;
+ if(fields.length)box.append(apply);
+ const array=button(box,'배열 복사',()=>openArray(n,bounds),false,'배열 복사…','복사');
+ const clear=button(box,'선택 해제',()=>{resetEdit();ui()},false,'선택 해제');
+ array.type=clear.type='button';array.className='outline';
+ box.oninput=()=>{
+  const dirty=fields.some(f=>f.type==='number'?+f.value!==+f.defaultValue:f.value!==f.defaultValue);
+  const bad=fields.some(f=>!f.value.trim()||f.type==='number'&&(!Number.isFinite(+f.value)||f.name!=='angle'&&+f.value<=0));
+  error.textContent=bad?'내용과 숫자를 확인하세요. 길이와 크기는 0보다 커야 합니다.':'';
+  apply.disabled=!dirty||bad;array.disabled=list.disabled=check.disabled=dirty
+ };
+ box.onsubmit=e=>{
+  e.preventDefault();if(apply.disabled)return;
+  save();const [a,b,d]=fields.map(f=>+f.value);
+  if(i>=4){t.content=fields[0].value;t.size=b;t.angle=d}
+  else{
+   const next=new DOMMatrix().translate(m.e,m.f).rotate(i===0?d:i===1?angle:b)
+    .scale(i===0?a/160:i===1?a/7:a/180,(m.a*m.d<m.b*m.c?-1:1)*(i===0?b/90:i===1?a/7:a/180));
+   t.m=[next.a,next.b,next.c,next.d,next.e,next.f]
+  }
+  ui();notifyPdf('속성을 적용했습니다')
+ }
+}
+function openArray(n,{cx,cy}){
+ const modal=$('arrayDialog'),form=$('arrayForm'),tabs=modal.querySelectorAll('nav button');
+ const rect=$('rectFields'),polar=$('polarFields');
+ rect.replaceChildren();polar.replaceChildren();
+ for(const args of [['rows','행 수',2],['cols','열 수',3],['dx','가로 간격 (mm)',20],['dy','세로 간격 (mm)',20]])numeric(rect,...args);
+ for(const args of [['cx','중심 X (mm)',cx],['cy','중심 Y (mm)',cy],['count','총 개수',6],['angleDeg','전체 각도 (°)',360]])numeric(polar,...args);
+ $('rotateItems').checked=true;
+ function update(){
+  const [a,b,c,d]=Array.from((rect.hidden?polar:rect).querySelectorAll('input'),el=>el.valueAsNumber);
+  const total=rect.hidden?c:a*b,extra=(total-1)*n;
+  let error='';
+  if(![a,b,c,d].every(Number.isFinite))error='모든 칸에 숫자를 입력하세요.';
+  else if(rect.hidden){
+   if(!Number.isSafeInteger(c)||c<2)error='총 개수는 2 이상의 정수로 입력하세요.';
+   else if(!d||Math.abs(d)>360)error='전체 각도는 0°를 제외한 −360°~360°로 입력하세요.'
+  }else if(![a,b].every(v=>Number.isSafeInteger(v)&&v>=1))error='행과 열은 1 이상의 정수로 입력하세요.';
+  else if(total===1)error='행 또는 열을 2 이상으로 늘리세요.';
+  else if((a>1&&!d)||(b>1&&!c))error='복사하는 방향의 간격은 0일 수 없습니다.';
+  $('arrayCount').textContent=error||!Number.isSafeInteger(extra)?'':(rect.hidden?total:a+' × '+b)+'세트 · 원본 포함 총 '+total*n+'개 · '+extra+'개 추가';
+  if(!error&&rect.hidden&&!$('rotateItems').checked&&a===cx&&b===cy)error='객체가 겹칩니다. 배열 중심을 옮기거나 함께 회전하세요.';
+  if(extra>500&&Number.isFinite(total))error='사본은 최대 500개까지 만들 수 있습니다. 개수를 줄이세요.';
+  $('arrayError').textContent=error;form.querySelector('.primary').disabled=!!error;
+  return extra
+ }
+ function mode(circle){
+  rect.hidden=circle;polar.hidden=$('rotateItems').parentElement.hidden=!circle;
+  tabs.forEach((b,i)=>{b.classList.toggle('active',!!i===circle);b.setAttribute('aria-pressed',!!i===circle)});
+  update()
+ }
+ tabs[0].onclick=()=>mode(false);tabs[1].onclick=()=>mode(true);
+ form.oninput=update;$('arrayCancel').onclick=()=>modal.close();
+ form.onsubmit=e=>{e.preventDefault();const count=update();if(!$('arrayError').textContent){modal.close();notifyPdf(count+'개 추가 예정 · 배열 미리보기 완료')}};
+ mode(false);modal.style.width=Math.min(frame.clientWidth,480)+'px';modal.showModal()
+}
