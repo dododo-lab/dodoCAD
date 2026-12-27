@@ -35,7 +35,7 @@
 <header>
   <div class="wrap row">
     <a class="brand" href="#download"><svg viewBox="28 28 52 52" aria-hidden="true"><use href="#mark"/></svg>dodoCAD</a>
-    <span class="version">v0.4.0</span>
+    <span class="version">v0.5.0</span>
     <button id="menu" aria-controls="nav" aria-expanded="false" aria-label="메뉴"><svg><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
     <nav id="nav">
       <a href="#download" aria-current="location">다운로드</a><a href="#preview">미리보기</a><a href="#features">기능</a><a href="#install">설치 가이드</a>
@@ -53,8 +53,8 @@
         <h1>정밀하고 빠른 모바일·태블릿 CAD<strong>dodo<span>CAD</span></strong></h1>
         <p>Rust 기하 커널 · wgpu Vulkan 엔진 · <span class="native">Jetpack Compose 네이티브.</span><br>2D 정밀 제도부터 3D 돌출·STL·벡터 PDF 출력까지 한 번에.</p>
         <ul class="chips"><li>Rust + wgpu Vulkan</li><li>Android 8.0+</li><li>태블릿 3열 UI</li><li>PDF 1.4 벡터</li></ul>
-        <a class="cta" id="apk" href="./downloads/dodoCAD-v0.4.0-internal.apk" download><svg><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>APK 다운로드</a>
-        <div id="meta">v0.4.0-internal · 18.7 MB · <span>arm64-v8a / x86_64</span> · <span>Android 8.0+ (API 26)</span></div>
+        <a class="cta" id="apk" href="./downloads/dodoCAD-v0.5.0-internal.apk" download><svg><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>APK 다운로드</a>
+        <div id="meta">v0.5.0-internal · 29.0 MB · <span>arm64-v8a / x86_64</span> · <span>Android 8.0+ (API 26)</span></div>
         <div class="actions">
           <a href="./assets/Bracket_01.pdf"><svg><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h4"/></svg>샘플 PDF 보기</a>
           <a href="./preview/"><svg><path d="M2 4h20v16H2zM2 9h20M6 6.5h.1"/></svg>브라우저 시안 체험</a>
@@ -88,10 +88,10 @@
     </div>
     <div class="integrity panel">
       <div class="row"><h2><svg><path d="M12 2 3 6v6q0 6 9 10 9-4 9-10V6zM8 12l3 3 5-6"/></svg>SHA-256 무결성 검증</h2>
-        <a id="checksum" href="./downloads/dodoCAD-v0.4.0-internal.apk.sha256" download>.sha256 다운로드 <svg><path d="M12 3v12m-5-5 5 5 5-5M4 19h16"/></svg></a>
-        <a id="release" href="https://github.com/dododo-lab/dodoCAD/releases/tag/v0.4.0-internal">GitHub Release <svg><use href="#arrow"/></svg></a>
+        <a id="checksum" href="./downloads/dodoCAD-v0.5.0-internal.apk.sha256" download>.sha256 다운로드 <svg><path d="M12 3v12m-5-5 5 5 5-5M4 19h16"/></svg></a>
+        <a id="release" href="https://github.com/dododo-lab/dodoCAD/releases/tag/v0.5.0-internal">GitHub Release <svg><use href="#arrow"/></svg></a>
       </div>
-      <div class="command"><code id="hash">5729754b9cb9b743860a05148f8f7896d28644a236fe34ee93acd3d942533127</code><button data-copy="hash"><svg><use href="#copy"/></svg>복사</button></div>
+      <div class="command"><code id="hash">cce8b6fe89505175288db7622fd132e3b13c19a859c39013b2c98f1c1492fc1a</code><button data-copy="hash"><svg><use href="#copy"/></svg>복사</button></div>
     </div>
   </div>
 </section>
@@ -116,9 +116,9 @@
     <article><svg><circle cx="12" cy="12" r="7"/><path d="M12 1v7m0 8v7M1 12h7m8 0h7"/></svg><h3>2D 정밀 작도</h3><p>OSNAP 9종으로 끝점, 중심점, 교차점 등을 정확하게 잡습니다.</p></article>
     <article><svg><path d="M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg><h3>3D 돌출 프리뷰</h3><p>닫힌 윤곽에 높이를 주고 입체 형상을 확인한 뒤 바이너리 STL로 저장합니다.</p></article>
     <article><svg><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 4v16M16 4v16"/></svg><h3>태블릿 3열 워크스페이스</h3><p>도구와 레이어를 도면 양옆에 배치하고 S-Pen과 키보드 단축키를 지원합니다.</p></article>
-    <article><svg><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg><h3>DXF 호환 확장</h3><p>INSERT · MTEXT · ELLIPSE · SPLINE · HATCH 객체를 불러옵니다.</p></article>
+    <article><svg><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg><h3>DWG · DXF 호환 확장</h3><p>AutoCAD R12~R2018+ DWG와 DXF(INSERT · MTEXT · ELLIPSE · SPLINE · HATCH)를 불러옵니다.</p></article>
     <article><svg><path d="M4 2h11l5 5v15H4zM15 2v6h5M8 12h8m-8 5h5"/></svg><h3>순수 Rust 벡터 PDF 1.4</h3><p>도면에 맞춰 A4 방향을 자동으로 정하고 표제란, 선종, 치수를 함께 출력합니다.</p></article>
-    <article><svg><path d="M3 18a10 10 0 1 1 18 0zM12 14l6-7M6 12h1m5-6v1"/></svg><h3>R8 최적화 · Vulkan 가속</h3><p>APK 용량은 18.7 MB이며 에뮬레이터에서 측정한 콜드 런치 시간은 361 ms입니다.</p></article>
+    <article><svg><path d="M3 18a10 10 0 1 1 18 0zM12 14l6-7M6 12h1m5-6v1"/></svg><h3>R8 최적화 · Vulkan 가속</h3><p>APK 용량은 29.0 MB(arm64-v8a / x86_64)이며 기본 앱 연결과 설정 화면을 지원합니다.</p></article>
   </div>
 </section>
 <section class="wrap block" id="install">
@@ -130,11 +130,12 @@
   </ol>
   <p class="notice">디버그 키로 서명한 내부 테스트 빌드입니다. 정식 배포 시 업로드 키스토어로 전환할 예정입니다.</p>
   <h3>ADB로 설치</h3>
-  <div class="command"><code id="adb">adb install -r dodoCAD-v0.4.0-internal.apk</code><button data-copy="adb"><svg><use href="#copy"/></svg>복사</button></div>
+  <div class="command"><code id="adb">adb install -r dodoCAD-v0.5.0-internal.apk</code><button data-copy="adb"><svg><use href="#copy"/></svg>복사</button></div>
 </section>
 <section class="wrap block">
   <small>04 &nbsp;/&nbsp; RELEASES</small><h2>릴리스 노트</h2>
   <dl>
+    <dt>v0.5.0</dt><dd>AutoCAD DWG(R12~R2018+) 열기, 앱 기본 설정 화면(5개 섹션), 안드로이드 기본 앱 연결</dd>
     <dt>v0.4.0</dt><dd>Do+CAD 로고와 실행 모션, 벡터 PDF 출력, R8 최적화</dd>
     <dt>v0.3</dt><dd>태블릿 3열 UI, S-Pen 입력과 키보드 단축키</dd>
     <dt>v0.2</dt><dd>문자·배율·대칭 도구, 레이어 관리와 DXF 호환 확장</dd>

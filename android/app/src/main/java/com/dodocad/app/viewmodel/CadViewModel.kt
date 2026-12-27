@@ -1,6 +1,7 @@
 package com.dodocad.app.viewmodel
 
 import android.app.Application
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -12,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.dodocad.app.R
 import com.dodocad.app.bridge.CadError
@@ -29,6 +31,7 @@ import com.dodocad.app.ui.components.KeypadState
 import com.dodocad.app.ui.layout.WindowLayout
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,15 +40,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 enum class ToolTab(@param:StringRes val label: Int, val tools: List<CadTool>) {
     Draw(
@@ -80,7 +86,15 @@ enum class ExportKind(val mime: String, val extension: String) {
         if (title.endsWith(extension, ignoreCase = true)) title else title + extension
 }
 
-enum class ImportKind { Document, Dxf }
+/** 현재 도면을 바꾸는 요청. 메뉴·파일 선택기·외부 앱이 같은 확인 절차를 거친다. */
+private sealed interface Replacement {
+    data object New : Replacement
+    data object Sample : Replacement
+    data class File(val uri: Uri) : Replacement
+}
+
+/** 사용자에게 그대로 보여 줄 수 있는 읽기 실패. */
+private class UnreadableFile(@param:StringRes val reason: Int) : IOException()
 
 data class CadUiState(
     val hud: HudState = HudState(),
@@ -97,11 +111,15 @@ data class CadUiState(
     val title: String = "",
     val savedRevision: String = "",
     val busy: Boolean = false,
+    /** 새 도면을 읽는 중이라 조작을 막는지. */
+    val opening: Boolean = false,
+    /** 저장하지 않은 변경을 버릴지 묻는 중인지. */
+    val confirmingDiscard: Boolean = false,
     /** 문자 배치의 응답을 기다리는 중인지와 마지막으로 거부된 이유. */
     val placingText: Boolean = false,
     val textError: CadError? = null,
-    val haptics: Boolean = true,
-    val penOnly: Boolean = false,
+    val settings: AppSettings = AppSettings(),
+    val settingsOpen: Boolean = false,
     val failed: Boolean = false,
 ) {
     val dirty: Boolean get() = savedRevision.isNotEmpty() && hud.docRevision != savedRevision
@@ -146,15 +164,25 @@ data class CadUiState(
 class LaunchGate {
     private val consumed = AtomicBoolean(false)
 
-    fun open(restored: Boolean, animatorScale: Float, failed: Boolean): Boolean =
-        consumed.compareAndSet(false, true) && !restored && !failed && animatorScale != 0f
+    fun open(restored: Boolean, animatorScale: Float, failed: Boolean, enabled: Boolean = true): Boolean =
+        consumed.compareAndSet(false, true) && enabled && !restored && !failed && animatorScale != 0f
 }
 
-data class CadMessage(val text: String, val offerUndo: Boolean = false)
+/**
+ * @property details 요약한 경고의 전체 목록. 있으면 '자세히'로 연다.
+ * @property error 참이면 닫기 버튼을 함께 보인다.
+ */
+data class CadMessage(
+    val text: String,
+    val offerUndo: Boolean = false,
+    val details: List<String> = emptyList(),
+    val error: Boolean = false,
+)
 
 /** 화면 회전에도 네이티브 세션과 도면을 유지하는 소유자. */
-class CadViewModel(application: Application) : AndroidViewModel(application) {
+class CadViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val preferences = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val settingsStore = AppSettingsStore(preferences)
     private val density = application.resources.displayMetrics.density
     private val bridge: CadNativeBridge? = CadNativeBridge.create(density)
 
@@ -164,15 +192,16 @@ class CadViewModel(application: Application) : AndroidViewModel(application) {
 
     private val mutableState = MutableStateFlow(
         CadUiState(
-            haptics = preferences.getBoolean(KEY_HAPTICS, true),
-            penOnly = preferences.getBoolean(KEY_PEN_ONLY, false),
+            settings = settingsStore.load(),
+            settingsOpen = saved[KEY_SETTINGS_OPEN] ?: false,
             failed = bridge == null,
         ),
     )
     val state: StateFlow<CadUiState> = mutableState.asStateFlow()
 
-    private val mutableMessages = MutableSharedFlow<CadMessage>(extraBufferCapacity = 8)
-    val messages: SharedFlow<CadMessage> = mutableMessages.asSharedFlow()
+    /** 화면보다 먼저 외부 파일을 열 수 있으므로 받는 곳이 생길 때까지 남겨 둔다. */
+    private val pendingMessages = Channel<CadMessage>(capacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val messages: Flow<CadMessage> = pendingMessages.receiveAsFlow()
 
     private val mutableHaptics = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val haptics: SharedFlow<String> = mutableHaptics.asSharedFlow()
@@ -182,8 +211,17 @@ class CadViewModel(application: Application) : AndroidViewModel(application) {
     /** 뷰포트가 Choreographer 프레임을 예약하도록 알린다. */
     val frameRequests: SharedFlow<Unit> = mutableFrameRequests.asSharedFlow()
 
-    /** 슬라이더 값은 최신 하나만 남긴다. */
-    private val heights = Channel<Double>(Channel.CONFLATED)
+    /** 슬라이더 값은 최신 하나만 남긴다. 도면이 바뀌면 이전 도면의 값은 버린다. */
+    private val heights = Channel<Pair<Int, Double>>(Channel.CONFLATED)
+
+    @Volatile
+    private var documentSerial = 0
+
+    private val replacements = ReplacementQueue<Replacement>()
+
+    /** 복구가 끝나 도면을 바꾸거나 자동 저장해도 되는지. */
+    private var ready = false
+    private var busyJobs = 0
 
     private var generation = 0L
     private var hudText = ""
@@ -203,11 +241,13 @@ class CadViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             restore()
-            refresh()
+            ready = true
             requestFrames()
+            startReplacement()
         }
         viewModelScope.launch(commands) {
-            for (mm in heights) {
+            for ((serial, mm) in heights) {
+                if (serial != documentSerial) continue
                 bridge?.submitDimension(DimensionField.Height, mm.toString())
                 requestFrames()
             }
@@ -220,9 +260,14 @@ class CadViewModel(application: Application) : AndroidViewModel(application) {
     var launching by mutableStateOf(false)
         private set
 
-    /** Activity를 만들 때마다 부른다. 프로세스의 첫 화면이 새로 시작할 때만 모션을 켠다. */
-    fun startLaunch(restored: Boolean, animatorScale: Float) {
-        launching = LAUNCH_GATE.open(restored, animatorScale, failed = bridge == null)
+    /**
+     * Activity를 만들 때마다 부른다. 프로세스의 첫 화면이 새로 시작할 때만 모션을 켠다.
+     *
+     * @param external 다른 앱이 파일을 열려고 시작했는지.
+     */
+    fun startLaunch(restored: Boolean, animatorScale: Float, external: Boolean) {
+        val enabled = mutableState.value.settings.launchMotion && !external
+        launching = LAUNCH_GATE.open(restored, animatorScale, failed = bridge == null, enabled)
     }
 
     fun finishLaunch() {
@@ -282,14 +327,14 @@ class CadViewModel(application: Application) : AndroidViewModel(application) {
 
         hud.haptic?.takeIf { it.id > seenHaptic }?.let {
             seenHaptic = it.id
-            if (previous.haptics) mutableHaptics.tryEmit(it.kind)
+            if (previous.settings.haptics) mutableHaptics.tryEmit(it.kind)
             if (it.kind == "delete") {
-                mutableMessages.tryEmit(CadMessage(text(R.string.deleted), offerUndo = true))
+                pendingMessages.trySend(CadMessage(text(R.string.deleted), offerUndo = true))
             }
         }
         hud.lastError?.takeIf { it.id > seenError }?.let {
             seenError = it.id
-            if (dialogRequests == 0) mutableMessages.tryEmit(CadMessage(it.message))
+            if (dialogRequests == 0) pendingMessages.trySend(CadMessage(it.message, error = true))
         }
         return true
     }
@@ -399,7 +444,7 @@ class CadViewModel(application: Application) : AndroidViewModel(application) {
     fun setSnap(kind: SnapKind, enabled: Boolean) = send { setSnap(kind, enabled) }
 
     fun setHeight(mm: Double) {
-        heights.trySend(mm)
+        heights.trySend(documentSerial to mm)
     }
 
     /** 뒤로 가기: 오버레이 패널 → 임시 작도 → 선택 해제 → 선택 도구 순서. 더 닫을 것이 없으면 거짓. */
@@ -472,47 +517,169 @@ class CadViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setHaptics(enabled: Boolean) {
-        preferences.edit { putBoolean(KEY_HAPTICS, enabled) }
-        mutableState.update { it.copy(haptics = enabled) }
+    // ── 설정 ────────────────────────────────────────────────────
+
+    fun openSettings() = showSettings(true)
+
+    fun closeSettings() = showSettings(false)
+
+    private fun showSettings(open: Boolean) {
+        saved[KEY_SETTINGS_OPEN] = open
+        mutableState.update { it.copy(settingsOpen = open) }
     }
 
-    fun setPenOnly(enabled: Boolean) {
-        preferences.edit { putBoolean(KEY_PEN_ONLY, enabled) }
-        mutableState.update { it.copy(penOnly = enabled) }
+    fun setHaptics(enabled: Boolean) = applySettings(mutableState.value.settings.copy(haptics = enabled))
+
+    fun setPenOnly(enabled: Boolean) = applySettings(mutableState.value.settings.copy(penOnly = enabled))
+
+    /** 설정을 바로 적용하고 저장한다. 이미 열린 도면의 그리드·스냅·높이는 바꾸지 않는다. */
+    private fun applySettings(next: AppSettings) {
+        useSettings(next)
+        viewModelScope.launch(commands) { settingsStore.save(next) }
+    }
+
+    /** 설정 화면의 초안을 저장하고, 저장에 성공했을 때만 적용한다. */
+    fun saveSettings(next: AppSettings, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = withContext(commands) { settingsStore.save(next) }
+            if (ok) useSettings(next)
+            onResult(ok)
+        }
+    }
+
+    private fun useSettings(next: AppSettings) {
+        // 다시 켜면 바뀐 것이 없어도 다음 정지 때 현재 도면을 남긴다.
+        if (next.autosaveEnabled && !mutableState.value.settings.autosaveEnabled) autosavedRevision = ""
+        mutableState.update { it.copy(settings = next) }
     }
 
     // ── 파일 ────────────────────────────────────────────────────
 
-    fun newDocument() = openAsset("new.dodo.json", text(R.string.file_new))
+    fun newDocument() = replaceWith(Replacement.New)
 
-    fun openSample() = openAsset("Bracket_01.dodo.json", "Bracket_01")
+    fun openSample() = replaceWith(Replacement.Sample)
 
-    private fun openAsset(name: String, title: String) = open(title) { native ->
-        native.importDocument(getApplication<Application>().assets.open(name).use(InputStream::readBytes))
+    /** 파일 선택기와 외부 앱이 넘긴 도면. */
+    fun openFile(uri: Uri) = replaceWith(Replacement.File(uri))
+
+    private fun replaceWith(request: Replacement) {
+        if (bridge != null && replacements.offer(request)) startReplacement()
     }
 
-    fun importFrom(uri: Uri, kind: ImportKind) = open(null, uri) { native ->
-        val data = readLimited(uri)
-        if (kind == ImportKind.Dxf) native.importDxf(data) else native.importDocument(data)
-    }
-
-    private fun open(title: String?, uri: Uri? = null, load: (CadNativeBridge) -> CadResponse) {
+    /** 복구와 앞선 작업이 끝났으면 다음 요청을 시작한다. 변경 여부는 요청마다 이 시점에 다시 본다. */
+    private fun startReplacement() {
         val native = bridge ?: return
-        runBusy(R.string.read_failed) {
-            val (response, name) = withContext(commands) { load(native) to (title ?: uri?.let(::displayName)) }
-            if (response.ok) {
-                refresh()
-                mutableState.update {
-                    it.copy(title = name.orEmpty(), savedRevision = it.hud.docRevision, keypadDraft = null).hideOverlay()
-                }
-                warn(response.warnings)
+        if (!ready || busyJobs > 0) return
+        val request = replacements.start() ?: return
+        viewModelScope.launch {
+            settle(native)
+            if (mutableState.value.dirty) {
+                mutableState.update { it.copy(confirmingDiscard = true) }
+            } else {
+                load(native, request)
             }
         }
     }
 
+    fun confirmDiscard() {
+        val native = bridge ?: return
+        val request = replacements.current ?: return
+        if (!mutableState.value.confirmingDiscard) return
+        mutableState.update { it.copy(confirmingDiscard = false) }
+        viewModelScope.launch { load(native, request) }
+    }
+
+    fun cancelDiscard() {
+        if (!mutableState.value.confirmingDiscard) return
+        mutableState.update { it.copy(confirmingDiscard = false) }
+        replacements.finish()
+        startReplacement()
+    }
+
+    /** 앞서 보낸 비동기 명령이 모두 끝난 HUD를 읽는다. 값이 같은 그리드 간격은 도면을 바꾸지 않는다. */
+    private suspend fun settle(native: CadNativeBridge) {
+        withContext(commands) { CadJson.hud(native.hudJson())?.let { native.setGridStep(it.gridStepMm) } }
+        refresh()
+    }
+
+    private class Loaded(val name: String, val response: CadResponse, val message: String?)
+
+    /** 도면을 읽어 바꾼다. 실패하면 현재 도면·제목·이력을 그대로 둔다. */
+    private suspend fun load(native: CadNativeBridge, request: Replacement) {
+        // 네이티브 오류도 HUD에 남으므로 그동안은 HUD의 오류를 따로 알리지 않는다.
+        dialogRequests += 1
+        mutableState.update { it.copy(opening = true) }
+        runBusy(R.string.read_failed) {
+            val loaded = withContext(commands) {
+                read(native, request).also { if (it.response.ok) documentSerial += 1 }
+            }
+            refresh()
+            if (!loaded.response.ok) {
+                pendingMessages.trySend(CadMessage(loaded.message ?: text(R.string.read_failed), error = true))
+                return@runBusy
+            }
+            mutableState.update {
+                it.copy(title = loaded.name, savedRevision = it.hud.docRevision, keypadDraft = null).hideOverlay()
+            }
+            if (loaded.response.warnings.isNotEmpty()) {
+                warn(loaded.response.warnings)
+            } else if (request is Replacement.File) {
+                pendingMessages.trySend(CadMessage(text(R.string.opened, loaded.name)))
+            }
+        }
+        dialogRequests -= 1
+        mutableState.update { it.copy(opening = false) }
+        replacements.finish()
+        startReplacement()
+    }
+
+    private fun read(native: CadNativeBridge, request: Replacement): Loaded = when (request) {
+        Replacement.New -> {
+            val settings = mutableState.value.settings
+            val response = native.importDocument(withDefaults(asset(NEW_ASSET), settings))
+            if (response.ok) applySnaps(native, settings)
+            Loaded(text(R.string.file_new), response, null)
+        }
+
+        Replacement.Sample -> Loaded(SAMPLE_TITLE, native.importDocument(asset(SAMPLE_ASSET)), null)
+
+        is Replacement.File -> {
+            // 이름을 먼저 정해 도면을 바꾼 뒤에 실패할 일이 없게 한다.
+            val name = displayName(request.uri)
+            val data = readLimited(request.uri)
+            when (detectImportFormat(data)) {
+                // DWG 오류만 사용자에게 보여 줄 완성된 문장으로 온다.
+                ImportFormat.Dwg -> native.importDwg(data).let { Loaded(name, it, it.error?.message) }
+                ImportFormat.Document -> Loaded(name, native.importDocument(data), null)
+                ImportFormat.Dxf -> Loaded(name, native.importDxf(data), null)
+            }
+        }
+    }
+
+    private fun asset(name: String): ByteArray =
+        getApplication<Application>().assets.open(name).use(InputStream::readBytes)
+
+    /** 새 도면의 그리드와 돌출 높이를 설정값으로 바꾼다. 명령으로 바꾸면 실행 취소 이력이 남는다. */
+    private fun withDefaults(document: ByteArray, settings: AppSettings): ByteArray =
+        JSONObject(String(document))
+            .put("gridStepMm", settings.gridStepMm)
+            .put("heightMm", settings.extrusionHeightMm)
+            .toString().toByteArray()
+
+    /** 끌 것을 먼저 보내 함께 켤 수 없는 직교와 극좌표가 서로를 끄지 않게 한다. */
+    private fun applySnaps(native: CadNativeBridge, settings: AppSettings) {
+        for (kind in SnapKind.entries.sortedBy { it in settings.snaps }) native.setSnap(kind, kind in settings.snaps)
+    }
+
     fun exportTo(uri: Uri, kind: ExportKind) {
         val native = bridge ?: return
+        viewModelScope.launch {
+            save(native, uri, kind)
+            startReplacement()
+        }
+    }
+
+    private suspend fun save(native: CadNativeBridge, uri: Uri, kind: ExportKind) =
         runBusy(R.string.save_failed) {
             // 내보내는 동안 편집한 내용이 저장된 것으로 보이지 않도록 시작 시점의 상태를 기억한다.
             refresh()
@@ -533,66 +700,93 @@ class CadViewModel(application: Application) : AndroidViewModel(application) {
             // 실패 이유는 HUD의 lastError가 알린다.
             if (name != null) {
                 if (kind == ExportKind.Document) mutableState.update { it.copy(title = name, savedRevision = revision) }
-                mutableMessages.tryEmit(CadMessage(text(R.string.saved)))
-                if (kind != ExportKind.Document) warn(mutableState.value.hud.warnings)
+                val warnings = if (kind == ExportKind.Document) emptyList() else mutableState.value.hud.warnings
+                if (warnings.isEmpty()) {
+                    pendingMessages.trySend(CadMessage(text(R.string.saved)))
+                } else {
+                    warn(warnings, "${text(R.string.saved)} · ")
+                }
             }
         }
-    }
 
     fun suggestedName(kind: ExportKind): String =
         kind.fileName(mutableState.value.title.ifEmpty { text(R.string.file_new) })
 
-    private fun warn(warnings: List<String>) {
-        if (warnings.isNotEmpty()) mutableMessages.tryEmit(CadMessage(warnings.joinToString("\n")))
+    /** 첫 경고만 알리고 나머지는 '자세히'에 모은다. */
+    private fun warn(warnings: List<String>, prefix: String = "") {
+        val first = warnings.firstOrNull() ?: return
+        val summary = if (warnings.size == 1) first else text(R.string.warning_more, first, warnings.size - 1)
+        pendingMessages.trySend(CadMessage(prefix + summary, details = warnings))
     }
 
-    private fun runBusy(@StringRes failure: Int, block: suspend () -> Unit) {
-        viewModelScope.launch {
-            mutableState.update { it.copy(busy = true) }
-            try {
-                block()
-            } catch (e: IOException) {
-                mutableMessages.tryEmit(CadMessage("${text(failure)}: ${e.message.orEmpty()}"))
-            } catch (_: SecurityException) {
-                mutableMessages.tryEmit(CadMessage(text(failure)))
-            } finally {
-                mutableState.update { it.copy(busy = false) }
-                requestFrames()
-            }
+    private suspend fun runBusy(@StringRes failure: Int, block: suspend () -> Unit) {
+        busyJobs += 1
+        mutableState.update { it.copy(busy = true) }
+        val problem = try {
+            block()
+            null
+        } catch (e: UnreadableFile) {
+            e.reason
+        } catch (_: IOException) {
+            failure
+        } catch (_: SecurityException) {
+            if (failure == R.string.read_failed) R.string.read_denied else failure
         }
+        // 원시 예외에는 파일 경로가 들어 있을 수 있어 보여 주지 않는다.
+        if (problem != null) pendingMessages.trySend(CadMessage(text(problem), error = true))
+        busyJobs -= 1
+        mutableState.update { it.copy(busy = busyJobs > 0) }
+        requestFrames()
     }
 
     private fun readLimited(uri: Uri): ByteArray {
-        val input = getApplication<Application>().contentResolver.openInputStream(uri)
-            ?: throw IOException("열 수 없는 파일: $uri")
-        return input.use {
+        val file = uri.path?.takeIf { uri.scheme == ContentResolver.SCHEME_FILE }?.let(::File)
+        if (file != null && !isUserFile(file.canonicalPath)) throw UnreadableFile(R.string.read_denied)
+        val input = try {
+            getApplication<Application>().contentResolver.openInputStream(uri)
+        } catch (e: FileNotFoundException) {
+            // 경로로 받은 파일은 권한이 없어도 '파일 없음'으로 실패한다.
+            if (file != null) throw UnreadableFile(R.string.read_denied)
+            throw e
+        } ?: throw UnreadableFile(R.string.read_failed)
+        val data = input.use {
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(64 * 1024)
             while (true) {
                 val n = it.read(buffer)
                 if (n < 0) break
-                if (out.size() + n > MAX_FILE_BYTES) throw IOException(text(R.string.file_too_large))
+                if (out.size() + n > MAX_FILE_BYTES) throw UnreadableFile(R.string.file_too_large)
                 out.write(buffer, 0, n)
             }
             out.toByteArray()
         }
+        if (data.isEmpty()) throw UnreadableFile(R.string.file_empty)
+        return data
     }
 
+    /** 표시 이름 → 마지막 경로 성분 → '도면' 순으로 정한다. 다른 앱의 제공자가 어떤 예외를 내도 실패하지 않는다. */
     private fun displayName(uri: Uri): String {
         val resolver = getApplication<Application>().contentResolver
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        } ?: uri.lastPathSegment.orEmpty()
-        return ExportKind.entries.fold(name) { n, k -> n.removeSuffix(k.extension) }
+        val name = try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        } catch (_: RuntimeException) {
+            null
+        }
+        return name?.let(::drawingName)
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.let(::drawingName)
+            ?: text(R.string.untitled)
     }
 
     /** 백그라운드로 갈 때 도면을 남겨 프로세스가 종료돼도 잃지 않게 한다. */
     fun autosave() {
         val native = bridge ?: return
         val s = mutableState.value
-        if (s.hud.docRevision == autosavedRevision) return
+        if (!ready || !s.settings.autosaveEnabled || s.hud.docRevision == autosavedRevision) return
         viewModelScope.launch(commands) {
             val data = native.exportDocument() ?: return@launch
+            if (!mutableState.value.settings.autosaveEnabled) return@launch
             try {
                 val stream = autosave.startWrite()
                 try {
@@ -613,26 +807,34 @@ class CadViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 복구 사본이 있으면 저장된 값 그대로 열고, 없으면 설정한 기본값으로 샘플을 시작한다. */
     private suspend fun restore() {
         val native = bridge ?: return
+        val settings = mutableState.value.settings
         val restored = withContext(commands) {
-            try {
-                native.importDocument(autosave.readFully()).ok
+            val copied = try {
+                settings.autosaveEnabled && native.importDocument(autosave.readFully()).ok
             } catch (_: IOException) {
-                false // 첫 실행이거나 읽을 수 없으면 엔진의 기본 샘플로 시작한다.
+                false // 첫 실행이거나 읽을 수 없으면 샘플로 시작한다.
             }
+            val engine = AppSettings()
+            if (!copied && settings.run { gridStepMm != engine.gridStepMm || extrusionHeightMm != engine.extrusionHeightMm }) {
+                native.importDocument(withDefaults(asset(SAMPLE_ASSET), settings))
+            }
+            applySnaps(native, settings)
+            copied
         }
-        refresh()
+        settle(native)
         val clean = !restored || !preferences.getBoolean(KEY_DIRTY, false)
         mutableState.update {
             it.copy(
-                title = if (restored) preferences.getString(KEY_TITLE, null).orEmpty() else "Bracket_01",
+                title = if (restored) preferences.getString(KEY_TITLE, null).orEmpty() else SAMPLE_TITLE,
                 savedRevision = if (clean) it.hud.docRevision else UNSAVED,
             )
         }
     }
 
-    private fun text(@StringRes id: Int): String = getApplication<Application>().getString(id)
+    private fun text(@StringRes id: Int, vararg args: Any): String = getApplication<Application>().getString(id, *args)
 
     override fun onCleared() {
         // 렌더 스레드 종료를 기다리므로 UI 스레드에서 하지 않는다.
@@ -644,11 +846,13 @@ class CadViewModel(application: Application) : AndroidViewModel(application) {
         /** 회전이나 복귀로 Activity와 뷰모델을 다시 만들어도 이어지도록 프로세스에 둔다. */
         val LAUNCH_GATE = LaunchGate()
 
-        const val KEY_HAPTICS = "haptics"
-        const val KEY_PEN_ONLY = "penOnly"
+        const val KEY_SETTINGS_OPEN = "settingsOpen"
         const val KEY_TITLE = "title"
         const val KEY_DIRTY = "dirty"
         const val UNSAVED = "unsaved"
+        const val NEW_ASSET = "new.dodo.json"
+        const val SAMPLE_ASSET = "Bracket_01.dodo.json"
+        const val SAMPLE_TITLE = "Bracket_01"
         const val MAX_FILE_BYTES = 128 * 1024 * 1024
     }
 }

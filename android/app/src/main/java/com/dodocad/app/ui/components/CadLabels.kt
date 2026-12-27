@@ -85,4 +85,8 @@ val HudState.guide: Int?
 fun Double.short(): String = if (this % 1.0 == 0.0 && this in -1e9..1e9) toLong().toString() else toString()
 
 /** 네이티브 입력 형식과 같은 소수점을 쓰도록 로캘을 고정한다. */
-fun Double.mm(): String = String.format(Locale.ROOT, "%.2f", this)
+fun Double.mm(decimals: Int = 2): String {
+    val text = String.format(Locale.ROOT, "%.${decimals}f", this)
+    // 0으로 반올림된 음수에 부호만 남지 않게 한다.
+    return if (text.none { it in '1'..'9' }) text.removePrefix("-") else text
+}

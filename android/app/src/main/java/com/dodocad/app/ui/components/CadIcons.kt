@@ -28,6 +28,8 @@ object CadIcons {
     val Close = icon("M6 6l12 12M6 18L18 6")
     val Pen = icon("M12 21l-4-8 4-10 4 10ZM12 21v-8M8 13h8")
     val Inspector = icon("M3 4h18v16H3ZM14 4v16M17 8h1M17 12h1M17 16h1")
+    val Settings = icon("M3 6H8M12 6H21M3 18H12M16 18H21M8 4H12V8H8ZM12 16H16V20H12ZM3 12H5M9 12H21M5 10H9V14H5Z")
+    val Open = icon("M2 19V5H9L11 7H20V10M2 19L5 10H22L19 19Z")
     val Collapse = icon("M9 5l7 7-7 7")
 
     private val tools: Map<CadTool, ImageVector> = mapOf(

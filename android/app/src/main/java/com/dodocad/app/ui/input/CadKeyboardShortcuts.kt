@@ -17,6 +17,7 @@ sealed interface CadShortcut {
     data object Delete : CadShortcut
     data object Fit : CadShortcut
     data object ToggleGridSnap : CadShortcut
+    data object Settings : CadShortcut
     data class Solid(val solid: Boolean) : CadShortcut
     data class Tool(val tab: ToolTab, val tool: CadTool) : CadShortcut
 
@@ -42,6 +43,7 @@ object CadKeyboardShortcuts {
         command -> when (keyCode) {
             KeyEvent.KEYCODE_Z -> if (shift) CadShortcut.Redo else CadShortcut.Undo
             KeyEvent.KEYCODE_Y -> CadShortcut.Redo.takeUnless { shift }
+            KeyEvent.KEYCODE_COMMA -> CadShortcut.Settings.takeUnless { shift }
             else -> null
         }
 
@@ -82,13 +84,14 @@ object CadKeyboardShortcuts {
     /** 터치로도 누를 수 있는 상태에서만 실행한다. 글자를 입력하는 동안에는 모두 막는다. */
     fun allowed(shortcut: CadShortcut, state: CadUiState): Boolean {
         val hud = state.hud
-        if (state.failed || state.placingText || hud.textPrompt != null) return false
+        if (state.failed || state.opening || state.placingText || hud.textPrompt != null) return false
         return when (shortcut) {
             CadShortcut.Undo -> hud.canUndo
             CadShortcut.Redo -> hud.canRedo
             CadShortcut.Delete -> !hud.solid && hud.selection.isNotEmpty()
             CadShortcut.ToggleGridSnap -> !hud.solid
             CadShortcut.Back -> state.canGoBack
+            CadShortcut.Settings -> !state.busy && !state.confirmingDiscard && !state.settingsOpen
             is CadShortcut.Solid -> shortcut.solid != hud.solid
             is CadShortcut.Keypad -> state.panel == CadPanel.Keypad
             CadShortcut.Fit, is CadShortcut.Tool -> true
@@ -118,6 +121,7 @@ fun CadViewModel.onShortcutKey(event: KeyEvent, accept: (CadShortcut) -> Boolean
         CadShortcut.Back -> back()
         CadShortcut.Delete -> selectTool(CadTool.Delete)
         CadShortcut.Fit -> selectTool(CadTool.Fit)
+        CadShortcut.Settings -> openSettings()
         CadShortcut.ToggleGridSnap -> setSnap(SnapKind.Grid, SnapKind.Grid !in current.hud.enabledSnaps)
         is CadShortcut.Solid -> setSolid(shortcut.solid)
         is CadShortcut.Keypad -> pressKeypad(shortcut.key)

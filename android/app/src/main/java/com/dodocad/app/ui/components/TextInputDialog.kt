@@ -74,12 +74,14 @@ data class TextDraft(val content: String, val height: String, val rotation: Stri
 /**
  * 지정한 자리에 놓을 문자를 입력한다.
  *
+ * @param defaultHeightMm 새 초안의 글자 높이. 이미 쓰던 초안은 바꾸지 않는다.
  * @param error 네이티브가 거부한 이유. 입력은 그대로 두고 해당 항목에 보여 준다.
  * @param busy 응답을 기다리는 중이면 참. 같은 문자를 두 번 놓지 않게 배치 버튼을 막는다.
  */
 @Composable
 fun TextInputDialog(
     prompt: CadTextPrompt,
+    defaultHeightMm: Double,
     layerName: String,
     error: CadError?,
     busy: Boolean,
@@ -87,7 +89,7 @@ fun TextInputDialog(
     onCancel: () -> Unit,
 ) {
     var content by rememberSaveable(prompt.x, prompt.y) { mutableStateOf("") }
-    var height by rememberSaveable(prompt.x, prompt.y) { mutableStateOf(prompt.defaultHeightMm.toString()) }
+    var height by rememberSaveable(prompt.x, prompt.y) { mutableStateOf(defaultHeightMm.short()) }
     var rotation by rememberSaveable(prompt.x, prompt.y) { mutableStateOf("0") }
     // 고친 뒤에는 이전 오류를 감춘다. 새 응답이 오면 다시 보인다.
     var invalid by remember { mutableStateOf<String?>(null) }

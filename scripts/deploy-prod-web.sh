@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOST="${DEPLOY_HOST:-cview-dev}"
 REMOTE_DIR="${DEPLOY_DIR:-/srv/dodocad/site}"
-APK_NAME="dodoCAD-v0.4.0-internal.apk"
+APK_NAME="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fileName"])' "$ROOT/web/release.json")"
 APK_PATH="$ROOT/dist/$APK_NAME"
 SHA_PATH="$ROOT/dist/$APK_NAME.sha256"
 

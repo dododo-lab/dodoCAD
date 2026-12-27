@@ -29,7 +29,7 @@ import kotlin.math.roundToInt
  * 좌표를 그대로 쓰며 손가락 오프셋이나 인셋을 다시 적용하지 않는다.
  */
 @Composable
-fun CrosshairLoupeOverlay(hud: HudState, onBadge: () -> Unit, modifier: Modifier = Modifier) {
+fun CrosshairLoupeOverlay(hud: HudState, decimals: Int, onBadge: () -> Unit, modifier: Modifier = Modifier) {
     if (hud.solid) return
     Box(modifier) {
         val snap = hud.snap
@@ -42,7 +42,7 @@ fun CrosshairLoupeOverlay(hud: HudState, onBadge: () -> Unit, modifier: Modifier
         hud.loupe?.let { loupe ->
             if (cursor != null) {
                 Badge(
-                    "${cursor.x.mm()}, ${cursor.y.mm()}",
+                    "${cursor.x.mm(decimals)}, ${cursor.y.mm(decimals)}",
                     MaterialTheme.colorScheme.onSurface,
                     Modifier.centerAt(loupe.xPx, loupe.yPx + loupe.radiusPx, dy = 14.dp),
                 )

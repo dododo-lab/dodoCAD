@@ -59,6 +59,29 @@ class KeyboardShortcutsTest {
     }
 
     @Test
+    fun ctrlCommaOpensSettings() {
+        val comma = KeyEvent.KEYCODE_COMMA
+        for (keypadOpen in listOf(false, true)) {
+            assertEquals(CadShortcut.Settings, resolve(comma, command = true, keypadOpen = keypadOpen))
+            assertNull(resolve(comma, command = true, shift = true, keypadOpen = keypadOpen))
+            assertNull(resolve(comma, command = true, alt = true, keypadOpen = keypadOpen))
+        }
+        assertEquals(CadShortcut.Keypad(','), resolve(comma, keypadOpen = true))
+        assertNull(resolve(comma))
+        assertTrue(allowed(CadShortcut.Settings, CadUiState()))
+        for (blocked in listOf(
+            CadUiState(busy = true),
+            CadUiState(opening = true),
+            CadUiState(confirmingDiscard = true),
+            CadUiState(settingsOpen = true),
+            CadUiState(hud = HudState(textPrompt = CadTextPrompt(0.0, 0.0, 5.0))),
+        )) {
+            assertFalse(allowed(CadShortcut.Settings, blocked))
+        }
+        assertFalse("도면을 여는 동안에는 모든 단축키를 막는다", allowed(CadShortcut.Fit, CadUiState(opening = true)))
+    }
+
+    @Test
     fun openKeypadTakesNumberKeysFirst() {
         fun key(code: Int) = resolve(code, keypadOpen = true)
         assertEquals(CadShortcut.Keypad('2'), key(KeyEvent.KEYCODE_2))

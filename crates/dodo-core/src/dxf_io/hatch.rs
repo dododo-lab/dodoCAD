@@ -12,7 +12,7 @@ const JOIN: f64 = 0.01;
 /// (그룹 코드, 값) 쌍.
 pub type Pair<'a> = (i32, &'a [u8]);
 
-enum Edge {
+pub enum Edge {
     /// 선 또는 호.
     Seg(Seg),
     /// 각도는 라디안이며 `clockwise`이면 부호를 뒤집어 읽는다.
@@ -28,7 +28,7 @@ enum Edge {
     Unknown,
 }
 
-enum Boundary {
+pub enum Boundary {
     Polyline(Vec<PolyVertex>),
     Edges(Vec<Edge>),
 }
@@ -36,9 +36,9 @@ enum Boundary {
 pub struct Hatch {
     pub normal_z: f64,
     pub elevation: f64,
-    boundaries: Vec<Boundary>,
+    pub boundaries: Vec<Boundary>,
     /// 선언된 경계를 끝까지 읽지 못했다.
-    truncated: bool,
+    pub truncated: bool,
 }
 
 fn number(value: &[u8]) -> Option<f64> {

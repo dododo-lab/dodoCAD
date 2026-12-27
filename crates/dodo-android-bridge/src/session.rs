@@ -6,8 +6,8 @@ use dodo_core::geom::{left, norm_angle, path_area, unit};
 use dodo_core::snap::PointerOffset;
 use dodo_core::{
     BoxMode, Camera2D, Camera3D, Command, DimensionKind, Document, Editor, EntityId, Geometry, LayerId, Mesh,
-    PolyVertex, Seg, Similarity, SnapHit, SnapKind, SnapQuery, SnapSettings, Vec2, dxf_io, edit, extrude, json_io,
-    pdf_io, sample, stl,
+    PolyVertex, Seg, Similarity, SnapHit, SnapKind, SnapQuery, SnapSettings, Vec2, dwg_io, dxf_io, edit, extrude,
+    json_io, pdf_io, sample, stl,
 };
 use dodo_render::{Cursor, Frame, Loupe, Overlay, Scene2D, Scene3D, SelectionBox};
 use serde_json::{Value, json};
@@ -638,6 +638,14 @@ impl Session {
     pub fn import_dxf(&mut self, data: &[u8]) -> ApiResult {
         let (mut doc, warnings) = dxf_io::import(data, "DXF 도면")?;
         // DXF에는 간격이 없으므로 쓰던 값을 이어 간다.
+        doc.set_grid_step(self.doc().grid_step_mm())?;
+        self.open(doc, false);
+        self.warnings = warnings;
+        Ok(())
+    }
+    pub fn import_dwg(&mut self, data: &[u8]) -> ApiResult {
+        let (mut doc, warnings) = dwg_io::import(data, "DWG 도면")?;
+        // DWG의 화면 격자는 도면 단위와 무관하므로 쓰던 간격을 이어 간다.
         doc.set_grid_step(self.doc().grid_step_mm())?;
         self.open(doc, false);
         self.warnings = warnings;

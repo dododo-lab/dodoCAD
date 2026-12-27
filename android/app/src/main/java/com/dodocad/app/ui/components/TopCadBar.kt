@@ -49,6 +49,7 @@ import com.dodocad.app.bridge.SnapKind
 import com.dodocad.app.ui.layout.WindowLayout
 import com.dodocad.app.ui.theme.KeyShape
 import com.dodocad.app.ui.theme.NumberStyle
+import com.dodocad.app.viewmodel.AppSettings
 import com.dodocad.app.viewmodel.CadPanel
 import com.dodocad.app.viewmodel.CadUiState
 import com.dodocad.app.viewmodel.ExportKind
@@ -58,7 +59,7 @@ class TopBarActions(
     val newDocument: () -> Unit,
     val openSample: () -> Unit,
     val open: () -> Unit,
-    val importDxf: () -> Unit,
+    val importDrawing: () -> Unit,
     val export: (ExportKind) -> Unit,
     val setSolid: (Boolean) -> Unit,
     val undo: () -> Unit,
@@ -69,6 +70,7 @@ class TopBarActions(
     val toggleInspector: () -> Unit,
     val setHaptics: (Boolean) -> Unit,
     val setPenOnly: (Boolean) -> Unit,
+    val openSettings: () -> Unit,
 )
 
 /**
@@ -117,7 +119,7 @@ fun TopCadBar(
             BarButton(CadIcons.Undo, R.string.undo, enabled = state.hud.canUndo, onClick = actions.undo)
             BarButton(CadIcons.Redo, R.string.redo, enabled = state.hud.canRedo, onClick = actions.redo)
         }
-        if (layout.isTablet) PenOnlyToggle(state.penOnly, actions.setPenOnly)
+        if (layout.isTablet) PenOnlyToggle(state.settings.penOnly, actions.setPenOnly)
         SnapMenu(state, actions.setSnap, actions.setGridStep)
         if (layout.isTablet) {
             val open = state.panel != CadPanel.None
@@ -219,8 +221,9 @@ private fun FileMenu(state: CadUiState, narrow: Boolean, actions: TopBarActions)
     var open by remember { mutableStateOf(false) }
 
     @Composable
-    fun item(label: Int, enabled: Boolean = !state.busy, action: () -> Unit) = DropdownMenuItem(
+    fun item(label: Int, enabled: Boolean = !state.busy, icon: ImageVector? = null, action: () -> Unit) = DropdownMenuItem(
         text = { Text(stringResource(label)) },
+        leadingIcon = icon?.let { { Icon(it, contentDescription = null, modifier = Modifier.size(20.dp)) } },
         enabled = enabled,
         onClick = {
             open = false
@@ -231,22 +234,23 @@ private fun FileMenu(state: CadUiState, narrow: Boolean, actions: TopBarActions)
         BarButton(CadIcons.Menu, R.string.menu) { open = true }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             if (narrow) {
-                item(R.string.undo, state.hud.canUndo, actions.undo)
-                item(R.string.redo, state.hud.canRedo, actions.redo)
+                item(R.string.undo, state.hud.canUndo, action = actions.undo)
+                item(R.string.redo, state.hud.canRedo, action = actions.redo)
                 HorizontalDivider()
             }
             item(R.string.file_new, action = actions.newDocument)
             item(R.string.file_sample, action = actions.openSample)
-            item(R.string.file_open, action = actions.open)
+            item(R.string.file_open, icon = CadIcons.Open, action = actions.open)
+            item(R.string.file_import, icon = CadIcons.Open, action = actions.importDrawing)
             item(R.string.file_save) { actions.export(ExportKind.Document) }
             HorizontalDivider()
-            item(R.string.file_import_dxf, action = actions.importDxf)
             item(R.string.file_export_dxf) { actions.export(ExportKind.Dxf) }
             item(R.string.file_export_pdf) { actions.export(ExportKind.Pdf) }
             item(R.string.file_export_stl) { actions.export(ExportKind.Stl) }
             HorizontalDivider()
-            CheckRow(stringResource(R.string.setting_haptics), state.haptics, onChange = actions.setHaptics)
-            CheckRow(stringResource(R.string.setting_pen_only), state.penOnly, onChange = actions.setPenOnly)
+            item(R.string.settings, icon = CadIcons.Settings, action = actions.openSettings)
+            CheckRow(stringResource(R.string.setting_haptics), state.settings.haptics, onChange = actions.setHaptics)
+            CheckRow(stringResource(R.string.setting_pen_only), state.settings.penOnly, onChange = actions.setPenOnly)
         }
     }
 }
@@ -288,7 +292,7 @@ private fun GridStepChips(current: Double, onChange: (Double) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            for (step in GRID_STEPS_MM) {
+            for (step in AppSettings.GRID_STEPS_MM) {
                 val selected = step == current
                 val description = stringResource(R.string.grid_step_value, step.short())
                 Box(
@@ -311,8 +315,6 @@ private fun GridStepChips(current: Double, onChange: (Double) -> Unit) {
         }
     }
 }
-
-private val GRID_STEPS_MM = listOf(1.0, 5.0, 10.0, 25.0, 50.0)
 
 @Composable
 private fun CheckRow(

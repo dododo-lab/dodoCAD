@@ -32,6 +32,24 @@ function button(host,name,action,active=false,label='',icon=name){
  b.innerHTML=(icons[icon]?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[icon]+'"/></svg>':'')+label;
  b.onclick=action;host.append(b);return b;
 }
+icons.settings='M3 6H8M12 6H21M3 18H12M16 18H21M8 4H12V8H8ZM12 16H16V20H12ZM3 12H5M9 12H21M5 10H9V14H5Z';
+icons.open='M2 19V5H9L11 7H20V10M2 19L5 10H22L19 19Z';
+const defaults={gridStepMm:10,textHeightMm:5,extrusionHeightMm:18,coordinateDecimals:2,
+ snaps:['끝점','중간점','중심','교차점','수직','사분점'],haptics:true,penOnly:false,launchMotion:true,autosaveEnabled:true};
+const storageKey='dodoCAD.settings.v5';
+let prefs=structuredClone(defaults);
+const allowedNumbers={gridStepMm:[1,5,10,25,50],textHeightMm:[3.5,5,7,10],extrusionHeightMm:[5,10,18,25,50],coordinateDecimals:[0,1,2]};
+const snapNames=[...defaults.snaps,'그리드','직교','극좌표'];
+try{
+ const stored=JSON.parse(localStorage.getItem(storageKey))||{};
+ for(const key of Object.keys(defaults)){
+  const value=stored[key];
+  if(allowedNumbers[key]?.includes(value)||typeof defaults[key]==='boolean'&&typeof value==='boolean')prefs[key]=value;
+ }
+ if(Array.isArray(stored.snaps)&&stored.snaps.every(x=>snapNames.includes(x))){
+  prefs.snaps=snapNames.filter(x=>stored.snaps.includes(x)&&!(x==='극좌표'&&stored.snaps.includes('직교')));
+ }
+}catch{}
 const tabs={Draw:['선택','선','폴리선','원','호','사각형','문자'],Edit:['이동','복사','회전','배율','대칭','옵셋','자르기','모깎기','삭제'],Measure:['거리','각도','반경','면적'],'3D':['돌출','오빗','맞춤']};
 const palette=['#DCEAFA','#71CEFF','#F1B971','#50E4CF','#ACBBD0','#C19AFF','#EB96CF','#FFF28C'];
 let layers=['외곽','볼트 홀','중심선','치수'].map((name,id)=>({id,name,color:palette[id],show:true,lock:false}));
@@ -53,7 +71,7 @@ const values=['70','0','0,0','@0,0'], fields=['길이','각도','x,y','@dx,dy'],
 const is3=()=>tab==='3D', narrow=()=>W<620;
 const frame=$('frame');
 let camera2D=null;
-let expanded=false,tablet=false,penOnly=false,inspector='',lastPanel='레이어',heightDraft='18.00';
+let expanded=false,tablet=false,penOnly=prefs.penOnly,inspector='',lastPanel='레이어',heightDraft='18.00';
 function layout(){
  const w=frame.clientWidth,windowHeight=frame.clientHeight;
  tablet=frame.classList.contains('tablet')&&w>=600&&windowHeight>=480;
@@ -95,7 +113,7 @@ function ui(){
  for(const m of ['2D','3D'])button($('modes'),m,()=>choose(m==='2D'?'Draw':'3D'),is3()===(m==='3D'),m,'');
  for(const [id,a,b] of [['undo',past,future],['redo',future,past]]){
  const el=button(top,id,()=>historyStep(a,b));el.id=id;el.disabled=!a.length}
- if(tablet)button(top,'펜 전용',()=>{penOnly=!penOnly;ui();$('pen').focus()},penOnly,'펜 전용','Draw').id='pen';
+ if(tablet)button(top,'펜 전용',()=>{penOnly=!penOnly;prefs.penOnly=penOnly;persistPrefs();ui();$('pen').focus()},penOnly,'펜 전용','Draw').id='pen';
  button(top,'스냅',()=>panel('스냅'),!!enabled.size&&!is3()).disabled=is3();
  if(tablet){
  const toggle=button(top,'인스펙터',()=>panel(inspector?'':lastPanel),!!inspector,'','레이어');
@@ -182,8 +200,8 @@ function removeLayer(l){
 }
 function writeText([x,y]){
  const l=layers.find(l=>l.id===active);
- form('문자 입력',l.name+' · ('+x.toFixed(2)+', '+y.toFixed(2)+') mm',
- '<label>내용<textarea id="content" rows="3" placeholder="여러 줄 입력 가능"></textarea></label><div class="pair"><label>글자 높이 (mm)<input id="size" type="number" step="any" value="5.0"></label><label>회전 각도 (°)<input id="angle" type="number" step="any" value="0"></label></div>',()=>{
+ form('문자 입력',l.name+' · ('+x.toFixed(prefs.coordinateDecimals)+', '+y.toFixed(prefs.coordinateDecimals)+') mm',
+ '<label>내용<textarea id="content" rows="3" placeholder="여러 줄 입력 가능"></textarea></label><div class="pair"><label>글자 높이 (mm)<input id="size" type="number" step="any" value="'+prefs.textHeightMm+'"></label><label>회전 각도 (°)<input id="angle" type="number" step="any" value="0"></label></div>',()=>{
   const content=$('content').value,size=$('size').valueAsNumber,angle=$('angle').valueAsNumber;
   if(!l.show||l.lock)return '보이고 잠기지 않은 레이어를 선택하세요.';
   if(!content.trim()||!(size>0)||!Number.isFinite(angle))return '내용, 양수 높이와 회전 각도를 확인하세요.';
@@ -228,6 +246,8 @@ function renderSheet(p,popup){
  if(popup==='파일'){
  row('Bracket_01.dxf · mm · 읽기 전용 샘플');
  const pdf=row('');pdf.hidden=true;pdf.setAttribute('role','status');
+ for(const name of ['열기','DWG / DXF 가져오기'])button(p,name,()=>$('drawing').click(),false,name,'open');
+ button(p,'앱 설정',openPrefs,false,'앱 설정','settings');
  button(p,'PDF 내보내기',()=>{pdf.hidden=false;pdf.firstChild.textContent='시안 · Bracket_01.pdf · A4 자동 · 여백 12 mm'},false,'PDF 내보내기','PDF');
  button(p,'초기화',fit,false,'화면 맞춤','맞춤');
  for(const [a,b,name] of [[past,future,'undo'],[future,past,'redo']])button(p,name,()=>historyStep(a,b),false,name).disabled=!a.length}
@@ -270,7 +290,8 @@ function input(k){
 }
 document.onkeydown=e=>{
  if(!launch.hidden){if(e.key==="Escape")finishLaunch();return}
- if(dialog.open)return;
+ if(dialog.open||$('settings').open)return;
+ if(e.ctrlKey&&e.key===','&&!e.altKey&&!e.shiftKey){e.preventDefault();if(!e.repeat)openPrefs();return}
  if(e.key==='Escape'){if(popup||inspector)panel('');else choose('Draw','선택')}
  else if(!popup&&inspector==='입력'&&/^(Backspace|Tab|Enter|[0-9.,-])$/.test(e.key)){e.preventDefault();input(e.key==='Backspace'?'⌫':e.key)}
 };
@@ -470,7 +491,7 @@ function paint(){
  c.clearRect(0,0,W,H);
  if(is3())model();else drawing();
  const [x,y]=point||[ox,oy];
- $('coords').innerHTML='<b>X</b> '+((x-ox)/s).toFixed(2)+' <b>Y</b> '+((oy-y)/s).toFixed(2)+' mm';
+ $('coords').innerHTML='<b>X</b> '+((x-ox)/s).toFixed(prefs.coordinateDecimals)+' <b>Y</b> '+((oy-y)/s).toFixed(prefs.coordinateDecimals)+' mm';
  if(!instructions())$('hint').innerHTML='<b>'+tool+'</b> '+(is3()?'드래그로 회전':fields[field]+' '+values[field]+[' mm','°',' mm',' mm'][field]);
  const prompt=instructions();
  if(prompt){
@@ -516,7 +537,7 @@ canvas.onpointerdown=e=>{
  if(popup||(!expanded&&inspector)){panel('');return}
  canvas.setPointerCapture(e.pointerId);const p=pos(e);pointers.set(e.pointerId,p);
  moved=pointers.size>1;start=p;
- navigating=moved||!!(e.buttons&6)||(tablet&&penOnly&&e.pointerType==='touch');if(navigating){drag=ghost=null;return}
+ navigating=moved||!!(e.buttons&6)||(penOnly&&e.pointerType==='touch');if(navigating){drag=ghost=null;return}
  aim(...p,e.pointerType!=='touch');
  if(base&&tool==='배율'){
   const [x,y]=screen(...base),radius=Math.hypot(p[0]-x,p[1]-y);
@@ -609,4 +630,133 @@ preview.onclick=()=>{
  for(const name of ['letters','bars','wordmark'])
   play(part(name),{opacity:[0,1],transform:['translateY(4px)','translateY(0)']},520,300);
  play(launch,{opacity:[1,0]},820,280,'ease-in-out').onfinish=finishLaunch;
+};
+
+// 설정은 적용 전까지 분리된 초안에 보관한다.
+const settings=$('settings'), options=$('options'), categories=$('categories');
+const sections=['도면 기본값','입력 및 화면','파일 및 저장','안드로이드 기본 앱 연결','초기화 및 정보'];
+let draft;
+function persistPrefs(){
+ try{localStorage.setItem(storageKey,JSON.stringify(prefs));return true}catch{return false}
+}
+function sizePrefs(){settings.classList.toggle('phone',frame.clientWidth<600)}
+new ResizeObserver(sizePrefs).observe(frame);
+function openPrefs(){
+ if(settings.open)return;
+ draft=structuredClone(prefs);
+ popup='';sheet();
+ sizePrefs();
+ categories.replaceChildren();
+ sections.forEach((name,i)=>{
+  const b=button(categories,name,()=>showSection(i),false,name,['격자','Draw','open','접기','settings'][i]);
+  b.removeAttribute('aria-pressed');
+ });
+ settings.showModal();
+ showSection(0);
+}
+function showSection(index){
+ [...categories.children].forEach((b,i)=>b.setAttribute('aria-current',String(i===index)));
+ categories.children[index].scrollIntoView({block:'nearest',inline:'nearest'});
+ $('prefsStatus').textContent='';
+ options.replaceChildren();
+ function line(tag,label,host=options){
+  const el=document.createElement(tag);el.textContent=label;host.append(el);return el
+ }
+ line('h3',sections[index]);
+ function choices(key,title,values=allowedNumbers[key]){
+  const multi=key==='snaps';
+  const group=line('fieldset','');
+  line('legend',title,group);
+  const list=line('div','',group);
+  function refresh(){
+   [...list.children].forEach((b,i)=>{
+    const on=multi?draft.snaps.includes(values[i]):draft[key]===values[i];
+    b.classList.toggle('active',on);b.setAttribute('aria-pressed',on);
+    b.textContent=(multi&&on?'✓ ':'')+values[i]
+   });
+  }
+  for(const value of values)button(list,String(value),()=>{
+   if(!multi)draft[key]=value;
+   else draft.snaps=draft.snaps.includes(value)?draft.snaps.filter(x=>x!==value):[...draft.snaps,value];
+   if(multi&&['직교','극좌표'].includes(value)&&draft.snaps.includes(value)){
+    draft.snaps=draft.snaps.filter(x=>x!==(value==='직교'?'극좌표':'직교'));
+   }
+   refresh();
+   if(key==='coordinateDecimals')$('prefsStatus').textContent='X '+(12.345).toFixed(value)+' mm';
+  },false,String(value),'');
+  refresh();
+ }
+ function toggle(key,name,hint){
+  const b=line('button','');b.setAttribute('role','switch');
+  b.setAttribute('aria-checked',draft[key]);line('span',name,b);
+  b.onclick=()=>{draft[key]=!draft[key];b.setAttribute('aria-checked',draft[key])};
+  line('p',hint);
+ }
+ switch(index){
+ case 0:
+  line('p','그리드·스냅·돌출은 새 도면부터 적용됩니다.');
+  choices('gridStepMm','기본 그리드 간격 (mm)');
+  choices('snaps','기본 스냅 프리셋 · 복수 선택',snapNames);
+  choices('textHeightMm','기본 문자 높이 (mm)');
+  choices('extrusionHeightMm','기본 3D 돌출 높이 (mm)');
+  choices('coordinateDecimals','좌표 표시 소수점');break;
+ case 1:
+  toggle('haptics','햅틱 피드백','스냅 지점에 닿을 때 진동으로 알립니다.');
+  toggle('penOnly','펜으로만 그리기','손가락으로는 화면을 이동하거나 확대합니다.');
+  toggle('launchMotion','실행 시 로고 모션 재생','외부 파일을 열거나 모션 줄이기를 사용하면 생략합니다.');break;
+ case 2:
+  toggle('autosaveEnabled','백그라운드 자동 저장','앱을 벗어날 때 복구 사본을 저장합니다. 원본은 변경되지 않습니다.');
+  line('p','웹 시안에서는 설정값만 브라우저에 저장합니다.');break;
+ case 3:{
+  line('p','파일 관리자의 연결 프로그램에서 dodoCAD를 선택하세요.');
+  const badges=line('div','');badges.className='formats';
+  for(const ext of ['.dwg','.dxf','.dodo.json'])line('code',ext,badges);
+  const open=line('button','안드로이드 기본 앱 설정 열기');
+  const guide=line('p','');guide.setAttribute('role','status');
+  open.onclick=()=>guide.textContent='웹 시안 · Android에서 앱 정보 → 기본으로 열기를 확인하세요. 파일을 열 때 dodoCAD → 항상 항목이 보이면 선택하세요.';break}
+ case 4:
+  line('p','dodoCAD v0.5.0');
+  line('p','열기 · DWG (R12~R2018+), DXF, dodoCAD JSON');
+  line('p','저장 · dodoCAD JSON　내보내기 · DXF, PDF, STL');
+  line('button','기본값으로 재설정').onclick=()=>{
+   $('resetPrefs').returnValue='';$('resetPrefs').showModal()
+  };
+ }
+ options.scrollTop=0;
+}
+$('resetPrefs').onclose=()=>{
+ if($('resetPrefs').returnValue==='reset'){
+  draft=structuredClone(defaults);$('prefsStatus').textContent='초기화됨 · 적용 전';
+ }
+};
+$('cancelPrefs').onclick=$('closePrefs').onclick=()=>settings.close();
+settings.onclose=()=>$('top').querySelector('button').focus({preventScroll:true});
+$('savePrefs').onclick=()=>{
+ prefs=draft;penOnly=prefs.penOnly;
+ const saved=persistPrefs();
+ settings.close();ui();
+ $('help').textContent=saved?'설정을 적용했습니다. Ctrl+, 로 다시 열기':'저장소 사용 불가 · 이번 세션에만 적용했습니다.';
+};
+$('drawing').onchange=async e=>{
+ const file=e.target.files[0];e.target.value='';
+ if(!file)return;
+ if(!file.size||file.size>128*1024*1024){
+  panel('');$('help').textContent=file.size?'128 MiB 이하 파일을 선택하세요.':'파일이 비어 있습니다.';return
+ }
+ const reader=file.stream().getReader();
+ try{
+  let format='DXF',head='';
+  const decoder=new TextDecoder('utf-8',{ignoreBOM:true});
+  while(true){
+   const {value,done}=await reader.read();
+   if(done)break;
+   head+=decoder.decode(value,{stream:true});
+   if(head.length>=6&&head.startsWith('AC10')){format='DWG';break}
+   if(head.replace(/^[ \r\n\t]+/,'').startsWith('{')){format='dodoCAD JSON';break}
+   if(head.replace(/^[ \r\n\t]+/,'')&&head.length>=6)break;
+   if(!head.replace(/^[ \r\n\t]+/,''))head=' ';
+  }
+  panel('');$('help').textContent='시안 · '+file.name+' · '+format+' 판별만 수행, 도면 유지';
+ }catch{ $('help').textContent='파일을 읽을 수 없습니다.' }
+ finally{await reader.cancel()}
 };

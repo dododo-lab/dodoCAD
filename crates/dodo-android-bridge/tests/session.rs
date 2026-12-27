@@ -5,6 +5,9 @@ use dodo_android_bridge::session::Session;
 use dodo_core::{Geometry, Vec2, json_io, sample};
 use serde_json::{Value, json};
 
+#[path = "../../dodo-core/examples/export_dwg_sample.rs"]
+mod fixture;
+
 const D: f64 = 2.0;
 const OFFSET: f64 = 48.0 * D;
 
@@ -414,6 +417,60 @@ fn import_failure_keeps_document() {
     ui.s.import_dxf(&dxf).unwrap();
     assert_ne!(ui.s.hud()["docRevision"], before);
     assert_eq!(ui.s.hud()["canUndo"], false);
+}
+
+fn dwg() -> Vec<u8> {
+    let mut source = fixture::sample(acadrust::types::DxfVersion::AC1032).unwrap();
+    source.add_entity(acadrust::EntityType::Ray(Default::default())).unwrap();
+    acadrust::DwgWriter::write_to_vec(&source).unwrap()
+}
+
+#[test]
+fn dwg_import_replaces_document_and_history() {
+    let mut ui = Ui::new();
+    ui.s.set_grid_step(25.0).unwrap();
+    ui.s.set_view_mode("3d").unwrap();
+    let before = ui.s.hud()["docRevision"].clone();
+    ui.s.import_dwg(&dwg()).unwrap();
+    let hud = ui.s.hud();
+    assert_ne!(hud["docRevision"], before);
+    assert_eq!((hud["name"].as_str(), hud["mode"].as_str()), (Some("DWG 도면"), Some("2d")));
+    assert_eq!((hud["canUndo"].as_bool(), hud["gridStepMm"].as_f64()), (Some(false), Some(25.0)));
+    assert_eq!(ui.count(), 8);
+    assert_eq!(ui.s.warnings()[0], "지원하지 않는 객체 1개를 건너뛰었습니다. (RAY 1개)");
+    let names = ui.s.layers()["layers"].as_array().unwrap().iter().map(|l| l["name"].clone()).collect::<Vec<_>>();
+    assert_eq!(names, [fixture::OUTLINE, fixture::CENTER]);
+    // 가져온 도면에서 편집하면 새 이력이 쌓이고 실행 취소로 가져온 상태에 돌아온다.
+    let imported = json_io::load(&ui.s.export_document().unwrap()).unwrap();
+    ui.s.set_tool("line").unwrap();
+    ui.s.submit_dimension("absolute", "0,0").unwrap();
+    ui.s.submit_dimension("absolute", "10,0").unwrap();
+    assert_eq!(ui.count(), 9);
+    ui.s.undo().unwrap();
+    assert!(json_io::load(&ui.s.export_document().unwrap()).unwrap().same_content(&imported));
+    // 경고는 다음 가져오기의 것으로 바뀐다.
+    let dxf = ui.s.export_dxf().unwrap();
+    ui.s.import_dxf(&dxf).unwrap();
+    assert!(!ui.s.warnings().iter().any(|w| w.contains("RAY")));
+}
+
+#[test]
+fn dwg_failure_keeps_document_history_and_warnings() {
+    let mut ui = Ui::blank();
+    ui.s.import_dwg(&dwg()).unwrap();
+    ui.s.set_tool("line").unwrap();
+    ui.s.submit_dimension("absolute", "0,0").unwrap();
+    ui.s.submit_dimension("absolute", "10,0").unwrap();
+    let (saved, hud, warnings) = (ui.s.export_document().unwrap(), ui.s.hud(), ui.s.warnings().to_vec());
+    let good = dwg();
+    for bad in [&b""[..], b"garbage", b"AC1032", b"AC1099 future version", &good[..good.len() / 2]] {
+        let e = ui.s.import_dwg(bad).unwrap_err();
+        assert_eq!(e.code, ErrorCode::DxfIo);
+        assert!(!e.message.is_empty() && !e.message.is_ascii(), "{}", e.message);
+    }
+    assert_eq!((ui.s.export_document().unwrap(), ui.s.hud(), ui.s.warnings().to_vec()), (saved, hud, warnings));
+    ui.s.undo().unwrap();
+    assert_eq!(ui.count(), 8);
 }
 
 /// PDF는 3D 모드에서도 2D 도면을 담고, 도면 상태를 바꾸지 않으며, 이전 경고를 새 경고로 바꾼다.

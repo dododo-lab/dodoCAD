@@ -2,7 +2,7 @@
 <html lang="ko">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dodoCAD v0.4 · 설계 스튜디오</title>
+<title>dodoCAD v0.5 · 설계 스튜디오</title>
 <link rel="stylesheet" href="styles.css">
 <header><strong><svg id="brand" aria-hidden="true" viewBox="28 28 52 52">
   <path class="frame" fill="none" stroke="#DCEAFA" stroke-width="5" stroke-linejoin="round" d="M39 37.5H43C49 37.5 53 41.5 53 47.5S49 57.5 43 57.5H33.5V43"/>
@@ -40,6 +40,20 @@
 <p id="error" role="alert"></p>
 <div class="actions"><button type="button" id="cancel">취소</button><button id="apply">확인</button></div>
 </form>
+</dialog>
+<input hidden type="file" id="drawing">
+<dialog id="settings" aria-labelledby="settingsTitle">
+  <div class="settingsHead"><h2 id="settingsTitle">앱 설정</h2><small>v0.5.0</small><button id="closePrefs" aria-label="닫기">×</button></div>
+  <div class="prefsBody">
+    <nav id="categories" aria-label="설정 섹션"></nav>
+    <div id="options"></div>
+  </div>
+  <div class="prefsFoot"><span role="status" id="prefsStatus"></span><button id="cancelPrefs">취소</button><button id="savePrefs">적용</button></div>
+</dialog>
+<dialog id="resetPrefs" aria-labelledby="resetTitle">
+  <h2 id="resetTitle">기본값으로 재설정할까요?</h2>
+  <p>설정 초안만 초기화합니다. 적용을 누르면 저장됩니다. 현재 도면은 유지됩니다.</p>
+  <form method="dialog" class="actions"><button value="cancel" autofocus>취소</button><button value="reset">재설정</button></form>
 </dialog>
 <script src="app.js"></script>
 </html>

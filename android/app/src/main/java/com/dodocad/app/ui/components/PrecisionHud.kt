@@ -54,7 +54,7 @@ import kotlinx.coroutines.delay
 
 /** 좌표·스냅·측정값 표시줄. 누르면 치수 키패드를 연다. */
 @Composable
-fun PrecisionHud(hud: HudState, onInput: () -> Unit, modifier: Modifier = Modifier) {
+fun PrecisionHud(hud: HudState, decimals: Int, onInput: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val hint = stringResource(if (hud.awaitingScale) R.string.scale_input else R.string.keypad)
     Row(
@@ -81,7 +81,7 @@ fun PrecisionHud(hud: HudState, onInput: () -> Unit, modifier: Modifier = Modifi
             }
             val cursor = hud.cursor
             Text(
-                text = if (cursor == null) "X —  Y —" else "X ${cursor.x.mm()}  Y ${cursor.y.mm()} mm",
+                text = if (cursor == null) "X —  Y —" else "X ${cursor.x.mm(decimals)}  Y ${cursor.y.mm(decimals)} mm",
                 style = NumberStyle,
                 color = colors.onSurface,
                 maxLines = 2,

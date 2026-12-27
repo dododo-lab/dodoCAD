@@ -1,5 +1,9 @@
 package com.dodocad.app
 
+import android.content.ActivityNotFoundException
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -54,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,18 +71,23 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.ui.components.BarButton
 import com.dodocad.app.ui.components.BottomThumbToolbar
 import com.dodocad.app.ui.components.CadIcons
+import com.dodocad.app.ui.components.ConfirmDialog
 import com.dodocad.app.ui.components.CrosshairLoupeOverlay
 import com.dodocad.app.ui.components.DimensionKeypad
 import com.dodocad.app.ui.components.HeightSlider
@@ -85,6 +95,7 @@ import com.dodocad.app.ui.components.LayerActions
 import com.dodocad.app.ui.components.LaunchSplashOverlay
 import com.dodocad.app.ui.components.LayerSheet
 import com.dodocad.app.ui.components.PrecisionHud
+import com.dodocad.app.ui.components.SettingsDialog
 import com.dodocad.app.ui.components.TabletToolRail
 import com.dodocad.app.ui.components.TextInputDialog
 import com.dodocad.app.ui.components.TopBarActions
@@ -100,7 +111,7 @@ import com.dodocad.app.viewmodel.CadPanel
 import com.dodocad.app.viewmodel.CadUiState
 import com.dodocad.app.viewmodel.CadViewModel
 import com.dodocad.app.viewmodel.ExportKind
-import com.dodocad.app.viewmodel.ImportKind
+import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
     private val viewModel: CadViewModel by viewModels()
@@ -113,7 +124,11 @@ class MainActivity : ComponentActivity() {
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         val animatorScale = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-        viewModel.startLaunch(restored = savedInstanceState != null, animatorScale)
+        // 프로세스가 다시 만들어지거나 최근 앱에서 돌아오면 시스템이 이미 처리한 Intent를 또 넘긴다.
+        val replayed = savedInstanceState != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        val file = if (replayed) null else fileToOpen(intent)
+        viewModel.startLaunch(restored = savedInstanceState != null, animatorScale, external = file != null)
+        openExternal(file)
         setContent {
             DodoCadTheme {
                 Box(Modifier.fillMaxSize().onPreviewKeyEvent { onLaunchKey(it.nativeKeyEvent) }) {
@@ -123,6 +138,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val file = fileToOpen(intent) ?: return
+        viewModel.finishLaunch()
+        openExternal(file)
+    }
+
+    /** 다른 앱이 열어 달라고 넘긴 파일. 지원하지 않는 요청은 `null`. */
+    private fun fileToOpen(intent: Intent): Uri? = intent.data?.takeIf {
+        intent.action == Intent.ACTION_VIEW &&
+            (it.scheme == ContentResolver.SCHEME_CONTENT || it.scheme == ContentResolver.SCHEME_FILE)
+    }
+
+    /** 요청을 뷰모델에 넘기고, 화면을 다시 만들어도 되풀이하지 않도록 Intent에서 지운다. */
+    private fun openExternal(file: Uri?) {
+        if (file != null) viewModel.openFile(file)
+        setIntent(Intent(Intent.ACTION_MAIN).setClass(this, MainActivity::class.java))
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -178,27 +212,25 @@ private fun CadScreen(viewModel: CadViewModel) {
 
     val snackbar = remember { SnackbarHostState() }
     val undoLabel = stringResource(R.string.undo)
+    val detailsLabel = stringResource(R.string.details)
+    var details by rememberSaveable { mutableStateOf(emptyList<String>()) }
     LaunchedEffect(viewModel) {
-        viewModel.messages.collect { message ->
-            // 새 소식이 밀리지 않도록 이전 알림은 바로 닫는다.
-            snackbar.currentSnackbarData?.dismiss()
+        viewModel.messages.collectLatest { message ->
+            // 새 소식이 오면 이전 알림은 바로 닫힌다. 표시 시간은 접근성 설정에 따라 늘어난다.
+            val hasDetails = message.details.isNotEmpty()
             val result = snackbar.showSnackbar(
                 message = message.text,
-                actionLabel = undoLabel.takeIf { message.offerUndo },
-                duration = SnackbarDuration.Short,
+                actionLabel = if (message.offerUndo) undoLabel else detailsLabel.takeIf { hasDetails },
+                withDismissAction = message.error || hasDetails,
+                duration = if (message.error || hasDetails) SnackbarDuration.Long else SnackbarDuration.Short,
             )
-            if (result == SnackbarResult.ActionPerformed) viewModel.undo()
+            if (result == SnackbarResult.ActionPerformed) {
+                if (message.offerUndo) viewModel.undo() else details = message.details
+            }
         }
     }
 
-    var pendingReplace by remember { mutableStateOf<(() -> Unit)?>(null) }
-
-    /** 저장하지 않은 변경이 있으면 도면을 바꾸기 전에 확인한다. */
-    fun replaceDocument(action: () -> Unit) {
-        if (state.dirty) pendingReplace = action else action()
-    }
-
-    val actions = rememberFileActions(viewModel, ::replaceDocument)
+    val actions = rememberFileActions(viewModel)
     BackHandler(enabled = state.canGoBack) { viewModel.back() }
 
     val inspectorFocus = remember { FocusRequester() }
@@ -237,6 +269,7 @@ private fun CadScreen(viewModel: CadViewModel) {
     state.hud.textPrompt?.let { prompt ->
         TextInputDialog(
             prompt = prompt,
+            defaultHeightMm = state.settings.textHeightMm,
             layerName = state.layers.run { layers.firstOrNull { it.id == activeId }?.name.orEmpty() },
             error = state.textError,
             busy = state.placingText,
@@ -245,23 +278,91 @@ private fun CadScreen(viewModel: CadViewModel) {
         )
     }
 
-    pendingReplace?.let { action ->
+    if (state.opening) OpeningOverlay()
+
+    if (state.settingsOpen) {
+        val context = LocalContext.current
+        SettingsDialog(
+            settings = state.settings,
+            versionName = remember(context) { context.versionName() },
+            onApply = viewModel::saveSettings,
+            onClose = viewModel::closeSettings,
+            onOpenSystemSettings = context::openAppSettings,
+        )
+    }
+
+    if (details.isNotEmpty()) {
         AlertDialog(
-            onDismissRequest = { pendingReplace = null },
-            title = { Text(stringResource(R.string.discard_title)) },
-            text = { Text(stringResource(R.string.discard_message)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingReplace = null
-                        action()
-                    },
-                ) { Text(stringResource(R.string.discard_confirm)) }
+            onDismissRequest = { details = emptyList() },
+            title = { Text(stringResource(R.string.details_title)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                    for (line in details) Text(line)
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { pendingReplace = null }) { Text(stringResource(R.string.cancel)) }
+            confirmButton = {
+                TextButton(onClick = { details = emptyList() }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.close))
+                }
             },
         )
+    }
+
+    if (state.confirmingDiscard) {
+        ConfirmDialog(
+            title = stringResource(R.string.discard_title),
+            message = stringResource(R.string.discard_message),
+            confirm = stringResource(R.string.discard_confirm),
+            onConfirm = viewModel::confirmDiscard,
+            onCancel = viewModel::cancelDiscard,
+        )
+    }
+}
+
+/** 도면을 읽는 동안 조작을 막는다. 키보드 단축키는 `CadKeyboardShortcuts.allowed`가 막는다. */
+@Composable
+private fun OpeningOverlay() {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.6f))
+            .consumePointers(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(shape = PanelShape, color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.width(240.dp).padding(16.dp), Arrangement.spacedBy(12.dp)) {
+                Text(
+                    stringResource(R.string.opening),
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+/** 아래 화면으로 터치가 새지 않게 막는다. */
+private fun Modifier.consumePointers(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+    }
+}
+
+private fun Context.versionName(): String = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+
+/** 이 앱의 정보 화면을 열고, 없으면 기본 앱 목록을 연다. 제조사에 따라 둘 다 없을 수 있다. */
+private fun Context.openAppSettings(): Boolean = listOf(
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()),
+    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+).any { intent ->
+    try {
+        startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
     }
 }
 
@@ -305,8 +406,13 @@ private fun CadWorkspace(
             )
         }
         Box(Modifier.weight(1f).fillMaxHeight()) {
-            CadViewportSurface(viewModel, state.penOnly, Modifier.fillMaxSize())
-            CrosshairLoupeOverlay(state.hud, onBadge = viewModel::openKeypad, modifier = Modifier.fillMaxSize())
+            CadViewportSurface(viewModel, state.settings.penOnly, Modifier.fillMaxSize())
+            CrosshairLoupeOverlay(
+                state.hud,
+                state.settings.coordinateDecimals,
+                onBadge = viewModel::openKeypad,
+                modifier = Modifier.fillMaxSize(),
+            )
             if (expanded) {
                 val sides = if (open) WindowInsetsSides.Bottom else WindowInsetsSides.Bottom + WindowInsetsSides.End
                 CanvasControls(state, viewModel, tablet = true, snackbar, Modifier.windowInsetsPadding(barInsets.only(sides)))
@@ -411,6 +517,7 @@ private fun CanvasControls(
         if (!solid) {
             PrecisionHud(
                 state.hud,
+                state.settings.coordinateDecimals,
                 onInput = viewModel::openKeypad,
                 // 도크를 열어 좁아진 도면에서도 오른쪽 버튼과 겹치지 않게 한다.
                 modifier = Modifier.align(Alignment.BottomStart).padding(end = if (tablet) 60.dp else 0.dp),
@@ -454,11 +561,7 @@ private fun Panel(
     modifier: Modifier,
 ) {
     Column(
-        modifier.pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) awaitPointerEvent().changes.forEach { it.consume() }
-            }
-        },
+        modifier.consumePointers(),
     ) {
         val keypadTitle = if (state.hud.awaitingScale) R.string.scale_input else R.string.keypad
         Row(
@@ -528,12 +631,10 @@ private fun InspectorTabs(panel: CadPanel, onSelect: (CadPanel) -> Unit, modifie
 }
 
 @Composable
-private fun rememberFileActions(viewModel: CadViewModel, replace: (() -> Unit) -> Unit): TopBarActions {
-    val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        uri?.let { viewModel.importFrom(it, ImportKind.Document) }
-    }
-    val openDxf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        uri?.let { viewModel.importFrom(it, ImportKind.Dxf) }
+private fun rememberFileActions(viewModel: CadViewModel): TopBarActions {
+    // 형식은 내용으로 정하므로 '열기'와 '가져오기'가 같은 선택기를 쓴다.
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let(viewModel::openFile)
     }
     val exporters: Map<ExportKind, ManagedActivityResultLauncher<String, Uri?>> =
         ExportKind.entries.associateWith { kind ->
@@ -541,13 +642,13 @@ private fun rememberFileActions(viewModel: CadViewModel, replace: (() -> Unit) -
                 uri?.let { viewModel.exportTo(it, kind) }
             }
         }
-    // DXF와 .dodo.json의 MIME은 파일 앱마다 달라 확장자로 거를 수 없으므로 모든 형식을 허용한다.
-    val any = arrayOf("*/*")
+    // 도면 파일의 MIME은 파일 앱마다 달라 확장자로 거를 수 없으므로 모든 형식을 허용한다.
+    val pick = { picker.launch(arrayOf("*/*")) }
     return TopBarActions(
-        newDocument = { replace(viewModel::newDocument) },
-        openSample = { replace(viewModel::openSample) },
-        open = { replace { openDocument.launch(any) } },
-        importDxf = { replace { openDxf.launch(any) } },
+        newDocument = viewModel::newDocument,
+        openSample = viewModel::openSample,
+        open = pick,
+        importDrawing = pick,
         export = { exporters.getValue(it).launch(viewModel.suggestedName(it)) },
         setSolid = viewModel::setSolid,
         undo = viewModel::undo,
@@ -558,5 +659,6 @@ private fun rememberFileActions(viewModel: CadViewModel, replace: (() -> Unit) -
         toggleInspector = viewModel::toggleInspector,
         setHaptics = viewModel::setHaptics,
         setPenOnly = viewModel::setPenOnly,
+        openSettings = viewModel::openSettings,
     )
 }

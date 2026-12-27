@@ -15,6 +15,9 @@ pub enum CadError {
     InvalidProfile(String),
     #[error("DXF 오류: {0}")]
     Dxf(String),
+    /// 사용자에게 그대로 보여 줄 완성된 문장이다.
+    #[error("{0}")]
+    Dwg(String),
     #[error("문서 오류: {0}")]
     Json(String),
     #[error("지원하지 않는 문서 버전입니다: {0}")]

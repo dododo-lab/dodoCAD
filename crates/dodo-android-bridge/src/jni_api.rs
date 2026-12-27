@@ -43,6 +43,7 @@ const METHODS: &[NativeMethod] = methods![
     [fn native_delete_layer(handle: jlong, layer_id: jlong) -> JString]
     [fn native_set_grid_step(handle: jlong, step_mm: jdouble) -> JString]
     [fn native_export_pdf(handle: jlong) -> jbyte[]]
+    [fn native_import_dwg(handle: jlong, data: jbyte[]) -> JString]
 ];
 
 /// 라이브러리를 읽을 때 모든 메서드를 등록한다. Kotlin 선언과 이름·시그니처가 하나라도 다르면
@@ -166,6 +167,11 @@ fn native_import_dxf<'l>(env: &mut Env<'l>, _: JObject<'l>, handle: jlong, data:
     env.new_string(engine::request(handle, move |s| s.import_dxf(&data).map(|()| engine::changed(true))))
 }
 
+fn native_import_dwg<'l>(env: &mut Env<'l>, _: JObject<'l>, handle: jlong, data: JByteArray<'l>) -> R<JString<'l>> {
+    let data = env.convert_byte_array(&data)?;
+    env.new_string(engine::request(handle, move |s| s.import_dwg(&data).map(|()| engine::changed(true))))
+}
+
 fn native_import_document<'l>(
     env: &mut Env<'l>,
     _: JObject<'l>,
@@ -256,9 +262,9 @@ fn native_set_grid_step<'l>(env: &mut Env<'l>, _: JObject<'l>, handle: jlong, st
 
 #[cfg(test)]
 mod tests {
-    /// 계약 v1.2의 메서드 수. 하나라도 빠지면 Kotlin 선언이 호출 시점에야 실패한다.
+    /// 계약 v1.3의 메서드 수. 하나라도 빠지면 Kotlin 선언이 호출 시점에야 실패한다.
     #[test]
     fn registers_every_contract_method() {
-        assert_eq!(super::METHODS.len(), 26);
+        assert_eq!(super::METHODS.len(), 27);
     }
 }

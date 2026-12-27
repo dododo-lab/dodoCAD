@@ -14,3 +14,4 @@ thiserror.workspace = true
 rstar = "0.14"
 dxf = "0.6"
 spade = "2"
+acadrust = { version = "0.6.9", default-features = false }

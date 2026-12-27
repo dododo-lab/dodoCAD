@@ -4,6 +4,7 @@
 
 pub mod camera;
 pub mod document;
+pub mod dwg_io;
 pub mod dxf_io;
 pub mod edit;
 pub mod entity;

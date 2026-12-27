@@ -52,6 +52,8 @@ class LaunchMotionTest {
             { it.open(restored = true, animatorScale = 1f, failed = false) },
             { it.open(restored = false, animatorScale = 0f, failed = false) },
             { it.open(restored = false, animatorScale = 1f, failed = true) },
+            // 설정에서 껐거나 외부 파일로 시작했다.
+            { it.open(restored = false, animatorScale = 1f, failed = false, enabled = false) },
         )
         for (skip in skips) {
             val gate = LaunchGate()

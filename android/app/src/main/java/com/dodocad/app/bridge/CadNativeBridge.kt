@@ -62,6 +62,8 @@ class CadNativeBridge private constructor(private val handle: Long) {
 
     fun importDxf(data: ByteArray): CadResponse = CadJson.response(NativeBridge.nativeImportDxf(handle, data))
 
+    fun importDwg(data: ByteArray): CadResponse = CadJson.response(NativeBridge.nativeImportDwg(handle, data))
+
     fun importDocument(data: ByteArray): CadResponse =
         CadJson.response(NativeBridge.nativeImportDocument(handle, data))
 

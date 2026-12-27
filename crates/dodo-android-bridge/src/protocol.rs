@@ -45,7 +45,7 @@ impl From<CadError> for ApiError {
             CadError::NotFound(_) => ErrorCode::NotFound,
             CadError::InvalidProfile(_) => ErrorCode::InvalidProfile,
             // 계약에 문서 전용 코드가 없어 파일 입출력 오류로 묶는다.
-            CadError::Dxf(_) | CadError::Json(_) => ErrorCode::DxfIo,
+            CadError::Dxf(_) | CadError::Dwg(_) | CadError::Json(_) => ErrorCode::DxfIo,
             CadError::UnsupportedVersion(_) => ErrorCode::UnsupportedVersion,
         };
         Self::new(code, e.to_string())

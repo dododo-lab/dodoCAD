@@ -12,15 +12,21 @@ Android용 모바일 CAD 앱입니다. mm 단위 2D 정밀 제도가 기본이�
 
 | 항목 | 상태 |
 |---|---|
-| Rust 커널·렌더러·브리지 | ✅ macOS에서 `cargo test --workspace` **144 / 144 통과** (`-D warnings` 경고 0건, `cargo fmt --check` 통과) |
+| Rust 커널·렌더러·브리지 | ✅ macOS에서 `cargo test --workspace` **173 / 173 통과** (`-D warnings` 경고 0건, `cargo fmt --check` 통과, `acadrust 0.6.9` DWG 포함) |
 | Android 네이티브 라이브러리 (`.so`) | ✅ `scripts/build-android-rust.sh`로 `arm64-v8a` / `x86_64` ELF 빌드 완료 (오류·경고 0건) |
 | Debug APK (`:app:assembleDebug`) | ✅ `android/app/build/outputs/apk/debug/app-debug.apk` 빌드 성공 (`compileSdk 37.1`) |
-| 단위 테스트 (`:app:testDebugUnitTest`) | ✅ **32 / 32 통과** |
+| 단위 테스트 (`:app:testDebugUnitTest`) | ✅ **47 / 47 통과** |
 | Lint (`:app:lintDebug`) | ✅ **오류 0건, 경고 0건** (`No issues found.`) |
-| 계측 테스트 (`:app:connectedDebugAndroidTest`) | ✅ **통과** (`dodocad_arm64` 폰 & `dodocad_tablet_arm64` Pixel Tablet API 37.0, `nativeExportPdf` 포함) |
-| 에뮬레이터 실실행 (폰 · 태블릿 · 스플래시 · PDF 메뉴) | ✅ Vulkan (`Goldfish GFXStream`) 구동, 콜드 런치 스플래시·`PDF 내보내기` 메뉴·회전 오류 0건 |
+| 계측 테스트 (`:app:connectedDebugAndroidTest`) | ✅ **통과** (`dodocad_arm64` API 37.0, `nativeImportDwg` · `nativeExportPdf` 포함 27개 JNI) |
+| 에뮬레이터 실실행 (폰 · 태블릿 · DWG 외부 열기 · 설정) | ✅ Vulkan 구동, 콜드/웜 `ACTION_VIEW` 열기, `SettingsDialog`, 시스템 설정 왕복, 회전 오류 0건 |
 | PDF 벡터 인쇄 출력 & 로고 시각 검증 | ✅ macOS Quartz 렌더링 확인 (`docs/renders/bracket_01_pdf_page.png`, `docs/renders/dodocad_logo_preview.png`) |
 | 실기기 전용 항목 (물리 S-Pen 배럴/필압 · 실제 트랙패드 · DeX · 폴더블 · 60fps 측정 · 구형 GLES 실기기) | **미검증** (에뮬레이터만 확인) |
+
+### v0.5 추가 기능
+- **DWG 가져오기**: R12~R2018+ 도면을 읽기 전용으로 엽니다([dwg_io.rs](crates/dodo-core/src/dwg_io.rs)). 해독은 순수 Rust 크레이트 `acadrust`가 맡고, 옮기지 못한 객체는 종류와 개수를 알립니다.
+- **앱 설정**: 파일 메뉴 또는 `Ctrl+,`. 새 도면 기본값, 입력, 자동 저장, Android 기본 앱 연결([SettingsDialog.kt](android/app/src/main/java/com/dodocad/app/ui/components/SettingsDialog.kt))
+- **다른 앱에서 열기**: 파일 관리자의 `.dwg` · `.dxf` · `.dodo.json`을 받습니다. 형식은 확장자가 아니라 내용으로 정합니다.
+- **JNI 계약 v1.3 (총 27개)**: `nativeImportDwg(handle: Long, data: ByteArray): String` 추가. 나머지 26개는 그대로입니다.
 
 ### v0.4 추가 기능
 - **PDF 내보내기**: 파일 메뉴 `PDF 내보내기`. 표시 중인 2D 도면을 A4 한 장의 벡터 PDF 1.4로 저장합니다([pdf_io.rs](crates/dodo-core/src/pdf_io.rs)). 용지 방향과 축척을 자동으로 정하고 도면틀·표제란·백지용 색·선종·치수를 넣습니다. [샘플](docs/renders/Bracket_01.pdf)
@@ -167,7 +173,7 @@ cd android
 | Android SDK / NDK / Build-Tools | `platforms/android-37.1` / `ndk/29.0.14206865` / `build-tools/37.0.0` |
 | 검증 에뮬레이터 | `dodocad_arm64` (폰) · `dodocad_tablet_arm64` (Pixel Tablet `2560×1600 @ 320dpi`, API 37.0, Vulkan) |
 
-Rust 의존성은 MIT 또는 Apache-2.0 계열입니다. 내장 글꼴 Hack은 `epaint_default_fonts`에 포함된 것으로 별도 라이선스를 따릅니다. 배포 전에 전체 고지 목록을 만드세요.
+Rust 의존성은 MIT 또는 Apache-2.0 계열이며, DWG를 읽는 `acadrust`만 MPL-2.0입니다. 내장 글꼴 Hack은 `epaint_default_fonts`에 포함된 것으로 별도 라이선스를 따릅니다. 배포 전에 전체 고지 목록을 만드세요.
 
 ## 입력
 

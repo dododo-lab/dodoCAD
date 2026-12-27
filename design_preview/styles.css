@@ -167,3 +167,45 @@ main{position:relative}
 .blueprint::after{background-size:1px 100%}
 .signature{position:relative;display:grid;justify-items:center;font-size:clamp(22px,6cqw,32px);letter-spacing:-.04em}
 .signature svg{width:5em;height:5em}
+
+/* 앱 설정 */
+#settings{width:min(852px,96vw);max-width:100vw;padding:0;background:var(--surface);height:min(780px,94dvh)}
+#settings[open]{display:flex;flex-direction:column}
+.settingsHead,.prefsFoot{display:flex;align-items:center;gap:10px;padding:8px 20px;flex:none}
+.settingsHead{border-bottom:1px solid var(--line)}
+.settingsHead small{color:#91a6bc;font:12px monospace}
+#closePrefs{margin-left:auto;font-size:24px}
+.prefsBody{display:grid;grid-template-columns:230px 1fr;min-height:0;flex:1}
+#categories{align-items:stretch;flex-direction:column;padding:14px 10px;overflow:auto;gap:4px}
+#categories button{justify-content:flex-start;text-align:left;padding:0 12px;gap:10px}
+#categories [aria-current=true],#options button.active,.formats code{background:#163c40;color:var(--accent)}
+#options{overflow:auto;background:#192431;padding:20px 24px;min-width:0;overscroll-behavior:contain;word-break:keep-all}
+#options h3{margin:0 0 6px;font-size:18px}
+#options p{margin:4px 0 14px;font-size:14px}
+#options fieldset{border:0;margin:15px 0 0;padding:0;min-width:0}
+#options legend{font-weight:600;padding:0;margin-bottom:8px}
+#options fieldset div,.formats{display:flex;flex-wrap:wrap;gap:6px}
+#options button{border:1px solid #40546a;padding:0 14px;font-size:14px}
+#options fieldset button{flex:1 0 48px;padding:0 6px;font-variant-numeric:tabular-nums}
+#options fieldset:nth-of-type(2) button{flex-basis:29%}
+#options button.active{border-color:#50e4cf99}
+#options button[role=switch]{width:100%;justify-content:space-between;color:#eef5ff;padding:0;border:0;border-top:1px solid var(--line);border-radius:0;margin-top:16px}
+#options [role=switch]::after{content:'';width:44px;height:24px;border-radius:14px;background:radial-gradient(circle at 12px,#eff5ff 8px,transparent 9px) #52667b}
+#options [aria-checked=true]::after{background:radial-gradient(circle at 32px,#102331 8px,transparent 9px) var(--accent)}
+.formats{margin:20px 0 30px}
+.formats code{padding:8px 12px;border-radius:8px}
+.prefsFoot{border-top:1px solid var(--line);font-size:13px;color:var(--accent)}
+#prefsStatus{margin-right:auto}
+#savePrefs{background:var(--accent);color:#11212a;min-width:88px}
+#resetPrefs button[value=reset]{color:#ffb599}
+#settings :focus-visible,#resetPrefs :focus-visible{outline:2px solid #71ceff;outline-offset:-2px}
+#settings.phone{width:min(394px,100vw);margin:auto auto 0;border-radius:18px 18px 0 0}
+#settings.phone .prefsBody{grid-template-columns:100%;grid-template-rows:auto 1fr}
+#settings.phone #categories{flex-direction:row;padding:4px 8px}
+#settings.phone #categories svg{display:none}
+#settings.phone #options{padding:16px 12px}
+#settings.phone :is(.settingsHead,.prefsFoot){padding:4px 12px}
+@media(max-height:480px){
+ #settings{height:100dvh;max-height:100dvh}
+ #settings :is(.settingsHead,.prefsFoot){padding-block:0}
+}

@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[path = "../../dodo-core/examples/export_dwg_sample.rs"]
+mod fixture;
+
 struct FakeWindow(Arc<AtomicUsize>);
 impl FakeWindow {
     fn open(live: &Arc<AtomicUsize>) -> Arc<dyn NativeWindow> {
@@ -266,4 +269,36 @@ fn new_requests_follow_the_envelope() {
     let place = || parse(engine::request(f.handle, |s| s.submit_text("가", 5.0, 0.0).map(|()| engine::changed(true))));
     ok(&place(), true);
     assert_eq!(place()["error"]["code"], "INVALID_EVENT");
+}
+
+/// 표면을 만들기 전, 연결된 동안, 다시 만든 뒤와 종료한 뒤의 DWG 가져오기.
+#[test]
+fn dwg_import_survives_surface_lifecycle() {
+    let f = Fixture::new();
+    let data =
+        acadrust::DwgWriter::write_to_vec(&fixture::sample(acadrust::types::DxfVersion::AC1032).unwrap()).unwrap();
+    let import = |data: &[u8]| {
+        let data = data.to_vec();
+        let text = engine::request(f.handle, move |s| s.import_dwg(&data).map(|()| engine::changed(true)));
+        text.parse::<Value>().unwrap()
+    };
+    let first = import(&data);
+    assert_eq!((first["ok"].as_bool(), first["data"]["changed"].as_bool()), (Some(true), Some(true)));
+    assert_eq!(first["warnings"].as_array().unwrap().len(), 1);
+    let mut revision = f.sync()["data"]["docRevision"].clone();
+    for generation in 1..=5 {
+        f.open(generation);
+        assert_eq!(import(&data)["ok"], true);
+        let next = f.sync()["data"]["docRevision"].clone();
+        assert_ne!(next, revision, "반복해서 열면 매번 새 문서다");
+        revision = next;
+        engine::render_frame(f.handle, generation, generation);
+        let failed = import(b"AC1032 broken");
+        assert_eq!((failed["ok"].as_bool(), failed["error"]["code"].as_str()), (Some(false), Some("DXF_IO")));
+        engine::surface_destroyed(f.handle, generation);
+        assert_eq!((f.sync()["data"]["docRevision"].clone(), f.live()), (revision.clone(), 0));
+    }
+    assert_eq!(f.renders(), 5);
+    engine::destroy(f.handle);
+    assert_eq!(import(&data)["error"]["code"], "INVALID_HANDLE");
 }

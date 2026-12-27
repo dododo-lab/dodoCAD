@@ -2,9 +2,9 @@
 //! 가져올 때는 INSERT(블록 전개), MTEXT, ELLIPSE, SPLINE, HATCH(경계)도 읽는다.
 //! 옮기지 못한 항목은 경고 목록으로 돌려준다.
 
-mod curve;
-mod hatch;
-mod mtext;
+pub(crate) mod curve;
+pub(crate) mod hatch;
+pub(crate) mod mtext;
 mod source;
 
 use crate::document::{LineType, default_layers, parse_hex};
@@ -41,7 +41,7 @@ fn tags(data: &[XData]) -> HashMap<&str, &str> {
 }
 
 /// AutoCAD 색 번호(ACI)의 근사 RGB.
-fn aci_rgb(index: u8) -> [u8; 3] {
+pub(crate) fn aci_rgb(index: u8) -> [u8; 3] {
     match index {
         1 => [255, 0, 0],
         2 => [255, 255, 0],
@@ -580,7 +580,15 @@ fn unit_normal(n: &Vector) -> glam::DVec3 {
     glam::DVec3::new(n.x, n.y, n.z).try_normalize().unwrap_or(glam::DVec3::Z)
 }
 
-/// 기준점 위치에 맞춰 첫 줄 왼쪽 기준선을 구한다.
+/// 여러 줄 문자의 기준점에서 첫 줄 왼쪽 기준선을 구한다. `attachment`는 왼쪽 위 0부터 오른쪽 아래 8까지의 순번이다.
+pub(crate) fn attached_text(at: Vec2, attachment: usize, height: f64, rotation: f64, content: String) -> Geometry {
+    let (width, descent) = (text_width(&content, height), text_descent(&content, height));
+    let x = [0.0, -width * 0.5, -width][attachment % 3];
+    let y = [-height, (descent - height) * 0.5, descent][attachment / 3 % 3];
+    let u = geom::unit(rotation);
+    Geometry::Text { position: at + u * x + geom::left(u) * y, height, rotation, content }
+}
+
 fn multiline_text(t: &dx::MText) -> Geometry {
     let content = mtext::plain_text(&(t.extended_text.concat() + &t.text));
     let height = t.initial_text_height;
@@ -589,20 +597,19 @@ fn multiline_text(t: &dx::MText) -> Geometry {
     } else {
         Vec2::new(t.x_axis_direction.x, t.x_axis_direction.y).to_angle()
     };
-    let (width, descent) = (text_width(&content, height), text_descent(&content, height));
     use AttachmentPoint::*;
-    let x = match t.attachment_point {
-        TopLeft | MiddleLeft | BottomLeft => 0.0,
-        TopCenter | MiddleCenter | BottomCenter => -width * 0.5,
-        TopRight | MiddleRight | BottomRight => -width,
+    let attachment = match t.attachment_point {
+        TopLeft => 0,
+        TopCenter => 1,
+        TopRight => 2,
+        MiddleLeft => 3,
+        MiddleCenter => 4,
+        MiddleRight => 5,
+        BottomLeft => 6,
+        BottomCenter => 7,
+        BottomRight => 8,
     };
-    let y = match t.attachment_point {
-        TopLeft | TopCenter | TopRight => -height,
-        MiddleLeft | MiddleCenter | MiddleRight => (descent - height) * 0.5,
-        BottomLeft | BottomCenter | BottomRight => descent,
-    };
-    let u = geom::unit(rotation);
-    Geometry::Text { position: xy(&t.insertion_point) + u * x + geom::left(u) * y, height, rotation, content }
+    attached_text(xy(&t.insertion_point), attachment, height, rotation, content)
 }
 
 fn type_name(e: &EntityType) -> String {
