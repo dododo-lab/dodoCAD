@@ -1,6 +1,6 @@
 //! 가역 델타 기반 Undo/Redo. 바뀐 항목만 저장하며 최근 [`MAX_HISTORY`]건까지 되돌릴 수 있다.
 
-use crate::{Document, Entity, Layer, LayerId};
+use crate::{Document, Entity, EntityId, Layer, LayerId};
 use std::collections::VecDeque;
 
 /// 되돌릴 수 있는 이력의 상한. 넘치면 가장 오래된 것부터 버린다.
@@ -61,10 +61,15 @@ fn put_layer(doc: &mut Document, index: usize, layer: &Layer, present: bool) {
     });
 }
 
+/// 명령 전과 후의 선택.
+type SelectionSwap = (Vec<EntityId>, Vec<EntityId>);
+
 #[derive(Debug, Clone)]
 struct Transaction {
     serial: u64,
     changes: Vec<Change>,
+    /// 원본을 새 형상으로 바꾸는 명령만 남긴다. 나머지는 지금 선택을 그대로 둔다.
+    selection: Option<SelectionSwap>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -79,7 +84,7 @@ pub struct History {
 
 impl History {
     /// 변경을 문서에 적용하고 하나의 이력으로 기록한다. redo 분기는 이때만 지운다.
-    pub(crate) fn commit(&mut self, doc: &mut Document, changes: Vec<Change>) {
+    pub(crate) fn commit(&mut self, doc: &mut Document, changes: Vec<Change>, selection: Option<SelectionSwap>) {
         if changes.is_empty() {
             return;
         }
@@ -87,7 +92,7 @@ impl History {
             c.apply(doc, true);
         }
         self.last_serial += 1;
-        self.undo.push_back(Transaction { serial: self.last_serial, changes });
+        self.undo.push_back(Transaction { serial: self.last_serial, changes, selection });
         self.redo.clear();
         if self.undo.len() > MAX_HISTORY
             && let Some(expired) = self.undo.pop_front()
@@ -110,19 +115,26 @@ impl History {
         true
     }
 
-    pub(crate) fn undo(&mut self, doc: &mut Document) -> bool {
+    /// 선택을 남긴 이력이면 `selection`도 그때의 선택으로 바꾼다.
+    pub(crate) fn undo(&mut self, doc: &mut Document, selection: &mut Vec<EntityId>) -> bool {
         let Some(t) = self.undo.pop_back() else { return false };
         for c in t.changes.iter().rev() {
             c.apply(doc, false);
+        }
+        if let Some((before, _)) = &t.selection {
+            selection.clone_from(before);
         }
         self.redo.push(t);
         true
     }
 
-    pub(crate) fn redo(&mut self, doc: &mut Document) -> bool {
+    pub(crate) fn redo(&mut self, doc: &mut Document, selection: &mut Vec<EntityId>) -> bool {
         let Some(t) = self.redo.pop() else { return false };
         for c in &t.changes {
             c.apply(doc, true);
+        }
+        if let Some((_, after)) = &t.selection {
+            selection.clone_from(after);
         }
         self.undo.push_back(t);
         true

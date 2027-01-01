@@ -4,8 +4,12 @@ import com.dodocad.app.bridge.CadError
 import com.dodocad.app.bridge.EntityDetails
 import com.dodocad.app.bridge.EntityKind
 import com.dodocad.app.bridge.HudState
+import com.dodocad.app.bridge.LayerInfo
+import com.dodocad.app.bridge.LayerLineType
+import com.dodocad.app.bridge.LayerState
 import com.dodocad.app.bridge.SelectionBounds
 import com.dodocad.app.bridge.SelectionSummary
+import com.dodocad.app.bridge.ViewPreset
 import com.dodocad.app.ui.layout.WindowLayout
 import com.dodocad.app.viewmodel.ArrayCheck
 import com.dodocad.app.viewmodel.ArrayDraft
@@ -14,9 +18,11 @@ import com.dodocad.app.viewmodel.ArrayRequest
 import com.dodocad.app.viewmodel.CadActions
 import com.dodocad.app.viewmodel.CadPanel
 import com.dodocad.app.viewmodel.CadUiState
+import com.dodocad.app.viewmodel.LayerDialog
 import com.dodocad.app.viewmodel.NativeStateReader
 import com.dodocad.app.viewmodel.PropertyDraft
 import com.dodocad.app.viewmodel.PropertyField
+import com.dodocad.app.viewmodel.RebuildResult
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,6 +56,83 @@ class PropertiesActionTest {
         val polar = JSONObject(CadActions.polarArray(1.0, 2.0, 6, -360.0, false))
         assertEquals(setOf("action", "cx", "cy", "count", "angleDeg", "rotateItems"), polar.names)
         assertEquals(listOf<Any>(6, false), listOf(polar.get("count"), polar.get("rotateItems")))
+    }
+
+    /** v0.10에서 더한 일곱 요청. */
+    @Test
+    fun newRequestsUseExactKeys() {
+        assertEquals("""{"action":"join"}""", CadActions.join())
+        assertEquals("""{"action":"explode"}""", CadActions.explode())
+        fun values(text: String) = JSONObject(text).run { names.associateWith(::get) }
+        assertEquals(
+            mapOf<String, Any>("action" to "updateEntity", "id" to 42, "kind" to "polyline", "closed" to true),
+            values(CadActions.setPolylineClosed(42, true)),
+        )
+        assertEquals(
+            mapOf<String, Any>(
+                "action" to "updateLayer", "layerId" to 2, "name" to "가공 \"선\"", "colorHex" to "#71CEFF",
+                "lineType" to "hidden", "extrudable" to false,
+            ),
+            values(CadActions.updateLayer(2, "가공 \"선\"", "#71CEFF", LayerLineType.Hidden, false)),
+        )
+        assertEquals(mapOf<String, Any>("action" to "setGridVisible", "visible" to false), values(CadActions.setGridVisible(false)))
+        assertEquals(
+            listOf("iso", "top", "front", "right"),
+            ViewPreset.entries.map { values(CadActions.setView3D(it)).also { v -> assertEquals("setView3D", v["action"]) }["preset"] },
+        )
+        val arc = PropertyDraft(EntityDetails.Arc(41, 12.5, 90.123456789, 19.6, 295.0))
+        assertEquals(listOf(PropertyField.Radius, PropertyField.StartAngle, PropertyField.SweepAngle), arc.fields)
+        val json = JSONObject(arc.type(PropertyField.StartAngle, "25").request()!!)
+        assertEquals(setOf("action", "id", "kind", "radiusMm", "startDeg", "sweepDeg"), json.names)
+        assertEquals(listOf(12.5, 25.0, 90.123456789), listOf("radiusMm", "startDeg", "sweepDeg").map(json::getDouble))
+    }
+
+    /** 회전각은 음수를 받지만 0과 한 바퀴는 받지 않는다. */
+    @Test
+    fun arcSweepRange() {
+        val arc = PropertyDraft(EntityDetails.Arc(1, 10.0, 90.0, 15.7, 0.0))
+        for (ok in listOf("-90", "−90", "359.99", "-359.99", "0.5")) {
+            assertNotNull(ok, arc.type(PropertyField.SweepAngle, ok).request())
+        }
+        for (bad in listOf("0", "-0", "360", "-360", "720", "", "-")) {
+            val next = arc.type(PropertyField.SweepAngle, bad)
+            assertTrue(bad, next.invalid(PropertyField.SweepAngle) && next.request() == null)
+        }
+        for (start in listOf("-30", "720")) assertNotNull(arc.type(PropertyField.StartAngle, start).request())
+        for (radius in listOf("0", "-1")) assertNull(arc.type(PropertyField.Radius, radius).request())
+    }
+
+    @Test
+    fun rebuildResultCountsFromHuds() {
+        fun hud(selected: Int, total: Int) = HudState(selection = List(selected) { it + 1L }, entityCount = total)
+        // 여섯을 둘로 잇고, 하나는 그대로 남았다.
+        assertEquals(RebuildResult(6, 2, 1), RebuildResult.of(hud(7, 20), hud(2, 16)))
+        // 사각형 하나를 넷으로 나누고, 원 하나는 그대로 남았다.
+        assertEquals(RebuildResult(1, 4, 1), RebuildResult.of(hud(2, 2), hud(4, 5)))
+    }
+
+    /** 레이어 창은 대상이 있는 동안만 이어지고, 프로세스를 다시 만들어도 읽을 수 있다. */
+    @Test
+    fun layerDialogFollowsItsTarget() {
+        fun layer(id: Long, editable: Boolean = true) = LayerInfo(id, "L$id", 0, visible = true, locked = false, editable = editable)
+        fun state(vararg layers: LayerInfo) = LayerState(1, layers.toList())
+        fun CadUiState.layers(next: LayerState) = receive(NativeStateReader.Change(null, next))
+        val dialogs = listOf(LayerDialog.None, LayerDialog.Add, LayerDialog.Edit(2), LayerDialog.Delete(2))
+        for (dialog in dialogs) {
+            assertEquals(dialog, LayerDialog.restore(dialog.save()))
+            val open = CadUiState().withLayerDialog(dialog).copy(layerError = CadError("X", "이유", "name"))
+            assertEquals(dialog != LayerDialog.None, open.modalOpen)
+            val same = open.layers(state(layer(1), layer(2)))
+            assertEquals(dialog to open.layerError, same.layerDialog to same.layerError)
+            assertEquals("HUD만 바뀌면 그대로다", dialog, open.receive(NativeStateReader.Change(HudState(), null)).layerDialog)
+            val gone = open.layers(state(layer(1)))
+            val targeted = dialog is LayerDialog.Edit || dialog is LayerDialog.Delete
+            assertEquals(if (targeted) LayerDialog.None else dialog, gone.layerDialog)
+            if (targeted) assertNull(gone.layerError)
+        }
+        assertFalse("마지막 레이어는 지울 수 없다", LayerDialog.Delete(2).fits(state(layer(2))))
+        assertFalse("속성을 모르면 덮어쓰지 않는다", LayerDialog.Edit(2).fits(state(layer(2, editable = false))))
+        for (bad in listOf(null, "", "edit", "edit:", "edit:x", "move:2")) assertEquals(LayerDialog.None, LayerDialog.restore(bad))
     }
 
     @Test

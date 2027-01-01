@@ -7,14 +7,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +26,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TriStateCheckbox
@@ -44,6 +48,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -80,6 +85,9 @@ class PropertiesActions(
     val setConstruction: (Boolean) -> Unit,
     val edit: (PropertyField, String) -> Unit,
     val apply: () -> Unit,
+    val join: () -> Unit,
+    val explode: () -> Unit,
+    val setClosed: (id: Long, closed: Boolean) -> Unit,
     val openArray: () -> Unit,
     /** 입력란에 글자를 넣는 중인지. 그동안 도면 단축키를 막는다. */
     val typing: (Boolean) -> Unit,
@@ -102,8 +110,11 @@ fun PropertiesSheet(state: CadUiState, actions: PropertiesActions, modifier: Mod
         if (arrayWasOpen && !state.arrayOpen && summary != null) arrayFocus.requestFocus()
         arrayWasOpen = state.arrayOpen
     }
+    val scroll = rememberScrollState()
+    // 결합하거나 분해하면 새로 고른 결과의 종류와 개수부터 보인다.
+    LaunchedEffect(state.hud.selection) { scroll.scrollTo(0) }
     Column(
-        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+        modifier.fillMaxWidth().verticalScroll(scroll).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (summary == null) {
@@ -129,6 +140,7 @@ fun PropertiesSheet(state: CadUiState, actions: PropertiesActions, modifier: Mod
         }
         summary.entity?.let { entity -> key(entity.id, entity.kind) { Dimensions(state, entity, actions) } }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            RebuildButtons(state, summary, actions)
             OutlinedButton(
                 actions.openArray,
                 WideButton.focusRequester(arrayFocus).focusFrame(CircleShape),
@@ -139,6 +151,59 @@ fun PropertiesSheet(state: CadUiState, actions: PropertiesActions, modifier: Mod
                 Text(stringResource(R.string.clear_selection))
             }
         }
+    }
+}
+
+/** 결합과 분해. 나란히 놓을 자리가 있으면 두 열이고, 누를 수 없으면 이유를 한 줄로 알린다. */
+@Composable
+private fun RebuildButtons(state: CadUiState, summary: SelectionSummary, actions: PropertiesActions) {
+    @Composable
+    fun button(label: Int, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) = OutlinedButton(
+        onClick,
+        modifier.heightIn(min = 48.dp).focusFrame(CircleShape),
+        enabled = enabled,
+        border = BorderStroke(1.dp, if (enabled) MaterialTheme.colorScheme.primary else BarOutline),
+        contentPadding = PaddingValues(horizontal = 8.dp),
+    ) { Text(stringResource(label), maxLines = 1) }
+
+    BoxWithConstraints {
+        if (maxWidth >= 256.dp * maxOf(1f, LocalDensity.current.fontScale)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                button(R.string.join, state.canJoin, Modifier.weight(1f), actions.join)
+                button(R.string.explode, state.canExplode, Modifier.weight(1f), actions.explode)
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                button(R.string.join, state.canJoin, Modifier.fillMaxWidth(), actions.join)
+                button(R.string.explode, state.canExplode, Modifier.fillMaxWidth(), actions.explode)
+            }
+        }
+    }
+    val hint = when {
+        state.acting -> R.string.rebuild_busy_hint
+        state.draftDirty -> R.string.rebuild_draft_hint
+        !summary.canJoin && !summary.canExplode -> R.string.rebuild_none_hint
+        !summary.canJoin -> R.string.join_hint
+        !summary.canExplode -> R.string.explode_hint
+        else -> null
+    }
+    hint?.let { Caption(stringResource(it)) }
+    if (state.canJoin) summary.joinCount?.let {
+        Caption(stringResource(R.string.join_count_hint, it, summary.count - it))
+    }
+    if (state.canExplode) summary.explodeCount?.let {
+        Caption(stringResource(R.string.explode_count_hint, it, summary.count - it))
+    }
+    if (state.canJoin && (summary.layerId == null || summary.construction == null)) {
+        val base = summary.joinBase
+        Caption(
+            if (base == null) stringResource(R.string.join_mixed_hint)
+            else stringResource(
+                R.string.join_base_hint,
+                base.layerName,
+                stringResource(if (base.construction) R.string.toggle_on else R.string.toggle_off),
+            ),
+        )
     }
 }
 
@@ -285,6 +350,7 @@ private fun ConstructionRow(construction: Boolean?, enabled: Boolean, onChange: 
 private fun Dimensions(state: CadUiState, entity: EntityDetails, actions: PropertiesActions) {
     val draft = state.propertyDraft ?: PropertyDraft(entity)
     val fields = draft.fields
+    val firstError = fields.firstOrNull { draft.invalid(it) || it.key == state.propertyError?.field }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(
             Modifier.onFocusChanged { actions.typing(it.hasFocus) },
@@ -297,6 +363,10 @@ private fun Dimensions(state: CadUiState, entity: EntityDetails, actions: Proper
                     if (state.propertyDraft == null) text = PropertyDraft(entity).text(field)
                 }
                 val refused = state.propertyError?.takeIf { it.field == field.key }?.message
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(entity, firstError, state.propertyError) {
+                    if (firstError == field) focus.requestFocus()
+                }
                 DialogField(
                     value = text,
                     onValueChange = {
@@ -307,10 +377,12 @@ private fun Dimensions(state: CadUiState, entity: EntityDetails, actions: Proper
                     },
                     label = stringResource(field.labelFor(entity)),
                     error = if (draft.invalid(field)) stringResource(field.problem) else refused,
+                    modifier = Modifier.focusRequester(focus),
                     singleLine = field != PropertyField.Content,
                     // 숫자 키보드에는 음수 부호가 없는 경우가 많다.
                     keyboard = if (field.positive) KeyboardType.Decimal else KeyboardType.Text,
                 )
+                if (field == PropertyField.SweepAngle) Caption(stringResource(R.string.property_sweep_hint))
             }
         }
         DisposableEffect(Unit) { onDispose { actions.typing(false) } }
@@ -319,6 +391,12 @@ private fun Dimensions(state: CadUiState, entity: EntityDetails, actions: Proper
                 Caption(stringResource(label))
                 Text(value, color = BarText, style = ValueStyle)
             }
+        }
+        if (entity is EntityDetails.Polyline) {
+            ClosedRow(entity, enabled = !state.acting && !state.draftDirty) { actions.setClosed(entity.id, it) }
+        }
+        if (entity is EntityDetails.Arc && fields.isNotEmpty()) {
+            Caption(stringResource(R.string.property_center_fixed))
         }
         if (entity is EntityDetails.Line) Caption(stringResource(R.string.property_start_fixed))
         if (entity is EntityDetails.Text) Caption(stringResource(R.string.property_anchor_fixed))
@@ -333,6 +411,42 @@ private fun Dimensions(state: CadUiState, entity: EntityDetails, actions: Proper
     }
 }
 
+/** 스위치는 언제나 도면의 값을 보이므로 거부되면 저절로 제자리로 돌아간다. */
+@Composable
+private fun ClosedRow(entity: EntityDetails.Polyline, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    val possible = entity.closed || entity.canClose
+    val usable = enabled && possible
+    val status = stringResource(
+        when {
+            entity.closed -> R.string.property_closed_state
+            !possible -> R.string.property_open_unavailable
+            else -> R.string.property_open_state
+        },
+    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (usable) 1f else DISABLED)
+            .focusFrame(KeyShape)
+            .clip(KeyShape)
+            .toggleable(entity.closed, usable, Role.Switch, onValueChange = onChange)
+            .semantics { stateDescription = status }
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.property_closed),
+            Modifier.weight(1f),
+            color = BarText,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Switch(checked = entity.closed, onCheckedChange = null, enabled = usable)
+    }
+    if (!possible) Caption(stringResource(R.string.property_closed_hint))
+}
+
 @StringRes
 private fun PropertyField.labelFor(entity: EntityDetails): Int =
     if (this == PropertyField.Height && entity is EntityDetails.Rectangle) R.string.property_depth else label
@@ -345,18 +459,20 @@ private fun EntityDetails.readings(): List<Pair<Int, String>> = when (this) {
         listOf(R.string.reading_circumference to circumferenceMm.mm(), R.string.reading_area to areaMm2.mm())
 
     is EntityDetails.Rectangle -> listOf(R.string.reading_area to areaMm2.mm())
-    is EntityDetails.Arc -> listOf(
-        R.string.property_radius to radiusMm.mm(),
-        R.string.reading_sweep to sweepDeg.mm(),
-        R.string.reading_arc_length to arcLengthMm.mm(),
-    )
+    is EntityDetails.Arc -> buildList {
+        // 시작각을 모르는 응답에서는 입력란 대신 글로 보인다.
+        if (startDeg == null) {
+            add(R.string.property_radius to radiusMm.mm())
+            add(R.string.property_sweep_angle to sweepDeg.mm())
+        }
+        add(R.string.reading_arc_length to arcLengthMm.mm())
+    }
 
-    is EntityDetails.Polyline -> listOf(
-        R.string.reading_vertices to vertexCount.toString(),
-        R.string.reading_closed to stringResource(if (closed) R.string.state_closed else R.string.state_open),
-        R.string.property_length to lengthMm.mm(),
-        R.string.reading_area to (areaMm2?.mm() ?: "—"),
-    )
+    is EntityDetails.Polyline -> buildList {
+        add(R.string.reading_vertices to vertexCount.toString())
+        add(R.string.property_length to lengthMm.mm())
+        if (areaMm2 != null) add(R.string.reading_area to areaMm2.mm())
+    }
 
     is EntityDetails.Dimension -> listOf(
         R.string.reading_dimension_kind to stringResource(

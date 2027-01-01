@@ -15,6 +15,19 @@ pub enum LineType {
     Hidden,
 }
 
+impl LineType {
+    const ALL: [(Self, &'static str); 3] =
+        [(Self::Continuous, "continuous"), (Self::Center, "center"), (Self::Hidden, "hidden")];
+
+    /// 문서와 화면이 함께 쓰는 이름.
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(t, _)| *t == self).map_or("continuous", |(_, n)| n)
+    }
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, n)| *n == name).map(|(t, _)| *t)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layer {

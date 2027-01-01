@@ -5,7 +5,7 @@ use crate::gpu::{Gpu, RenderError};
 use crate::scene2d::{self, Loupe, Scene2D};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use dodo_core::{Camera2D, Camera3D, Mesh, Vec2};
-use glam::{DVec3, Mat4};
+use glam::{DMat4, DVec3, Mat4};
 use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy)]
@@ -180,6 +180,8 @@ pub struct Renderer {
     scene_uniform: Uniform,
     overlay_uniform: Uniform,
     mesh: Option<MeshBuffers>,
+    /// 이번 프레임의 역투영이 유효해 바닥을 그릴 수 있는지.
+    floor_ready: bool,
     attachments: Option<Attachments>,
 }
 
@@ -463,6 +465,7 @@ impl Renderer {
             atlas_texture,
             atlas_group,
             mesh: None,
+            floor_ready: false,
             attachments: None,
             gpu,
         })
@@ -646,6 +649,8 @@ impl Renderer {
         camera.target -= mesh.center;
         let view_proj = camera.projection(viewport.x / viewport.y) * camera.view();
         let vp = view_proj.as_mat4().to_cols_array_2d();
+        let inverse = floor_inverse(view_proj);
+        self.floor_ready = inverse.is_some();
         let eye = camera.eye().as_vec3().extend(1.0).to_array();
         let identity = Mat4::IDENTITY.to_cols_array_2d();
         self.gpu.queue.write_buffer(
@@ -668,7 +673,7 @@ impl Renderer {
             0,
             bytes_of(&Overlay3D {
                 view_proj: vp,
-                inv_view_proj: view_proj.inverse().as_mat4().to_cols_array_2d(),
+                inv_view_proj: inverse.unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
                 eye,
                 grid_origin: [phase(mesh.center.x), phase(mesh.center.y), -mesh.center.x, -mesh.center.y]
                     .map(|v| v as f32),
@@ -693,7 +698,7 @@ impl Renderer {
         pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..m.index_count, 0, 0..1);
         pass.set_bind_group(0, &self.overlay_uniform.group, &[]);
-        if show_grid {
+        if show_grid && self.floor_ready {
             pass.set_pipeline(&self.floor_pipeline);
             pass.draw(0..3, 0..1);
         }
@@ -778,6 +783,11 @@ fn write_plan(gpu: &Gpu, r: &mut PlanResources, scene: &Scene2D, viewport: Vec2,
     r.segments.write(gpu, cast_slice(&list.segments));
     r.triangles.write(gpu, cast_slice(&list.triangles));
     r.commands = list.commands;
+}
+
+/// 바닥 셰이더에 올릴 역투영. 유한하지 않으면 바닥만 생략한다. 수평선 위쪽 픽셀은 셰이더가 버린다.
+fn floor_inverse(view_proj: DMat4) -> Option<Mat4> {
+    Some(view_proj.inverse().as_mat4()).filter(Mat4::is_finite)
 }
 
 /// 3D 바닥 격자의 간격. 카메라가 바라보는 곳에서 한 칸이 4dp보다 좁아지면 입력 간격의 10배수로 건너뛴다.
@@ -911,6 +921,17 @@ mod tests {
         assert_eq!(near.center_cells, far.center_cells);
         assert_eq!(near.axis_px[0], 800.0 - 140.0);
         assert!(far.axis_px[0] < -10_000.0, "가짜 원점 축이 보이면 안 된다");
+    }
+
+    #[test]
+    fn floor_is_skipped_only_without_a_finite_inverse() {
+        let camera = Camera3D::fit(DVec3::splat(-50.0), DVec3::splat(50.0), 1.6);
+        for (preset, _) in dodo_core::ViewPreset::ALL {
+            let c = camera.facing(preset.angles());
+            assert!(floor_inverse(c.projection(1.6) * c.view()).is_some());
+        }
+        assert!(floor_inverse(DMat4::ZERO).is_none());
+        assert!(floor_inverse(DMat4::from_scale(DVec3::splat(f64::NAN))).is_none());
     }
 
     /// 격자는 문서의 입력 간격과 같거나 그 정수 배수이며 원점을 지난다.

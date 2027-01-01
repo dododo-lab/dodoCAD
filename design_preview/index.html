@@ -2,7 +2,7 @@
 <html lang="ko">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dodoCAD V9 · 설계 스튜디오</title>
+<title>dodoCAD V10 · 설계 스튜디오</title>
 <link rel="stylesheet" href="styles.css">
 <header><strong><svg id="brand" aria-hidden="true" viewBox="28 28 52 52">
   <path class="frame" fill="none" stroke="#DCEAFA" stroke-width="5" stroke-linejoin="round" d="M39 37.5H43C49 37.5 53 41.5 53 47.5S49 57.5 43 57.5H33.5V43"/>
@@ -26,6 +26,8 @@
   <span class="readouts"><span id="hudFactor" hidden></span><span id="hudSnap" hidden></span><span id="hudCount" hidden></span><span id="hudScale"></span></span>
 </button>
 <span id="selectionStatus" class="srOnly" role="status"></span>
+<section id="solidInfo" aria-label="솔리드 요약" hidden></section>
+<nav id="views" aria-label="표준 뷰" hidden></nav>
 <label id="height" hidden><span>높이</span> <input type="range" min="1" max="65" value="18" step="0.01"><output>18.00 mm</output></label>
 <div id="capture" hidden role="group" aria-label="PDF 영역 지정">
   <span id="captureInfo" role="status"></span>
@@ -65,7 +67,7 @@
   </form>
 </dialog>
 <dialog id="settings" aria-labelledby="settingsTitle">
-  <div class="settingsHead"><h2 id="settingsTitle">앱 설정</h2><small>V9 시안</small><button id="closePrefs" aria-label="닫기">×</button></div>
+  <div class="settingsHead"><h2 id="settingsTitle">앱 설정</h2><small>V10 시안</small><button id="closePrefs" aria-label="닫기">×</button></div>
   <div class="prefsBody">
     <nav id="categories" aria-label="설정 섹션"></nav>
     <div id="options"></div>

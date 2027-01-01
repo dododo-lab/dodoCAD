@@ -123,8 +123,21 @@
     <string name="hud_zoom">%1$s px/mm</string>
     <string name="hud_zoom_wide">1 mm = %1$s px</string>
 
+    <string name="grid_visible">격자 표시</string>
+    <string name="grid_visible_failed">격자 표시 설정을 저장하지 못했습니다</string>
+    <string name="grid_settings">격자 설정</string>
     <string name="grid_step">그리드 간격 (mm)</string>
     <string name="grid_step_value">그리드 간격 %1$s mm</string>
+
+    <string name="solid_size">%1$s × %2$s × %3$s mm</string>
+    <string name="solid_volume">체적 %1$s · 삼각형 %2$d개</string>
+    <string name="solid_summary">솔리드 치수</string>
+    <string name="solid_empty">돌출할 닫힌 윤곽이 없습니다</string>
+    <string name="view_iso">등각</string>
+    <string name="view_top">평면</string>
+    <string name="view_front">정면</string>
+    <string name="view_right">측면</string>
+    <string name="view_preset">%1$s 시점</string>
 
     <string name="keypad">치수 입력</string>
     <string name="field_length">길이</string>
@@ -175,8 +188,6 @@
     <string name="mixed">혼합</string>
     <string name="toggle_on">켜짐</string>
     <string name="toggle_off">꺼짐</string>
-    <string name="state_closed">닫힘</string>
-    <string name="state_open">열림</string>
     <string name="layer_locked">%1$s · 잠김</string>
     <string name="layer_hidden">%1$s · 숨김</string>
     <string name="kind_line">직선</string>
@@ -193,12 +204,17 @@
     <string name="property_number">숫자를 입력하세요</string>
     <string name="property_start_fixed">시작점은 그대로 둡니다</string>
     <string name="property_anchor_fixed">삽입점은 그대로 둡니다</string>
+    <string name="property_start_angle">시작각 (°)</string>
+    <string name="property_sweep_angle">회전각 (°)</string>
+    <string name="property_sweep_invalid">0°를 제외한 −360° 초과 360° 미만으로 입력하세요</string>
+    <string name="property_center_fixed">중심은 그대로 둡니다</string>
+    <string name="property_sweep_hint">회전각이 음수면 시계 방향으로 그린 뒤 반시계 기준으로 표시합니다</string>
+    <string name="property_closed">닫힌 윤곽</string>
+    <string name="property_closed_hint">직선만 있으면 정점이 3개 이상 필요합니다</string>
     <string name="reading_circumference">둘레 (mm)</string>
     <string name="reading_area">면적 (mm²)</string>
-    <string name="reading_sweep">중심각 (°)</string>
     <string name="reading_arc_length">호 길이 (mm)</string>
     <string name="reading_vertices">정점 수</string>
-    <string name="reading_closed">닫힘 여부</string>
     <string name="reading_dimension_kind">종류</string>
     <string name="reading_dimension_value">표시 값</string>
     <string name="dimension_linear">선형</string>
@@ -209,6 +225,24 @@
     <string name="draft_message">계속하면 고친 속성을 잃습니다.</string>
     <string name="draft_keep">계속 편집</string>
     <string name="draft_discard">변경 취소</string>
+
+    <string name="join">폴리선 결합 (J)</string>
+    <string name="explode">분해 (X)</string>
+    <string name="join_hint">결합하려면 끝점이 맞닿은 두 객체 이상을 선택하세요</string>
+    <string name="explode_hint">분해하려면 사각형이나 폴리선을 선택하세요</string>
+    <string name="rebuild_none_hint">끝점이 맞닿은 선·호나 나눌 사각형·폴리선을 선택하세요</string>
+    <string name="rebuild_draft_hint">고친 치수를 적용하거나 취소한 뒤 사용할 수 있습니다</string>
+    <string name="join_mixed_hint">연결된 그룹마다 가장 작은 객체 ID의 레이어와 보조선 설정을 따릅니다</string>
+    <string name="join_count_hint">결합 대상 %1$d개 · 제외 %2$d개</string>
+    <string name="explode_count_hint">분해 대상 %1$d개 · 제외 %2$d개</string>
+    <string name="join_base_hint">첫 결합 그룹은 ‘%1$s’ 레이어, 보조선 %2$s으로 적용됩니다. 각 그룹에서 가장 작은 객체 ID가 기준입니다</string>
+    <string name="rebuild_busy_hint">이전 작업이 끝나면 사용할 수 있습니다</string>
+    <string name="property_closed_state">닫힘</string>
+    <string name="property_open_state">열림</string>
+    <string name="property_open_unavailable">열림. 닫으려면 직선만 있는 경우 정점이 3개 이상 필요합니다</string>
+    <string name="join_done">%1$d개를 폴리선 %2$d개로 결합했습니다</string>
+    <string name="explode_done">%1$d개로 분해했습니다</string>
+    <string name="rebuild_skipped">\u0020· %1$d개 제외</string>
 
     <string name="array_open">배열 복사…</string>
     <string name="array_title">배열 복사</string>
@@ -238,6 +272,16 @@
 
     <string name="add">추가</string>
     <string name="layer_add">레이어 추가</string>
+    <string name="layer_edit">%1$s 레이어 편집</string>
+    <string name="layer_edit_title">레이어 편집</string>
+    <string name="layer_count">%1$d개</string>
+    <string name="layer_line_type_choice">선종, %1$s</string>
+    <string name="layer_line_type">선종</string>
+    <string name="layer_extrudable">3D 돌출 단면에 포함</string>
+    <string name="line_continuous">실선</string>
+    <string name="line_center">중심선</string>
+    <string name="line_hidden">숨은선</string>
+    <string name="color_custom">현재 색</string>
     <string name="layer_name">레이어 이름</string>
     <string name="layer_color">색상</string>
     <string name="layer_delete">%1$s 삭제</string>
@@ -266,7 +310,8 @@
     <string name="settings_about">초기화 및 정보</string>
     <string name="settings_pdf">PDF 내보내기</string>
     <string name="settings_pdf_tab">PDF</string>
-    <string name="settings_drawing_hint">그리드·스냅·돌출은 새 도면부터 적용됩니다.</string>
+    <string name="settings_drawing_hint">그리드 간격·스냅·돌출은 새 도면부터 적용됩니다.</string>
+    <string name="setting_grid_visible_hint">적용하면 열려 있는 2D·3D 도면에 바로 반영됩니다. 그리드 스냅과는 별개입니다.</string>
     <string name="setting_grid">기본 그리드 간격 (mm)</string>
     <string name="setting_snaps">기본 스냅 프리셋 · 복수 선택</string>
     <string name="setting_text_height">기본 문자 높이 (mm)</string>

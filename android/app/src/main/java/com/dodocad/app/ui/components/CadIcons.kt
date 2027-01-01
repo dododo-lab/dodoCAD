@@ -25,6 +25,7 @@ object CadIcons {
     val Unlocked = icon("M5 10h14v11H5ZM8 10V7a4 4 0 0 1 8 0")
     val Add = icon("M12 5v14M5 12h14")
     val Check = icon("M5 12l5 5L19 7")
+    val Edit = icon("M3 21l1-6L17 2l5 5L9 20ZM14 5l5 5")
     val Close = icon("M6 6l12 12M6 18L18 6")
     val Pen = icon("M12 21l-4-8 4-10 4 10ZM12 21v-8M8 13h8")
     val Inspector = icon("M3 4h18v16H3ZM14 4v16M17 8h1M17 12h1M17 16h1")
@@ -62,7 +63,7 @@ object CadIcons {
     ).mapValues { icon(it.value) } + (CadTool.Fit to Fit) + (CadTool.PdfArea to Pdf)
 
     private val tabs: Map<ToolTab, ImageVector> = mapOf(
-        ToolTab.Draw to icon("M3 21l1-6L17 2l5 5L9 20ZM14 5l5 5"),
+        ToolTab.Draw to Edit,
         ToolTab.Edit to icon("M4 4h16v16H4ZM9 4v16M4 9h16"),
         ToolTab.Measure to icon("M2 16L16 2l6 6L8 22ZM7 11l3 3M11 7l3 3M15 3l3 3"),
         ToolTab.Solid to tools.getValue(CadTool.Extrude),

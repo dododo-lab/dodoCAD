@@ -340,6 +340,11 @@ fn triangulate(rings: &[Ring]) -> Result<Vec<[u32; 3]>> {
 
 /// 닫힌 윤곽들을 짝홀 규칙으로 `height`(mm)만큼 +Z로 돌출한다.
 pub fn extrude_loops(loops: Vec<Vec<Seg>>, height: f64) -> Result<Mesh> {
+    measured_loops(loops, height).map(|(mesh, _)| mesh)
+}
+
+/// 메시와, 수밀 검사에서 이미 구한 체적(mm³).
+fn measured_loops(loops: Vec<Vec<Seg>>, height: f64) -> Result<(Mesh, f64)> {
     if !(height.is_finite() && height > 0.0) {
         return Err(CadError::profile("돌출 높이는 양수여야 합니다"));
     }
@@ -385,13 +390,19 @@ pub fn extrude_loops(loops: Vec<Vec<Seg>>, height: f64) -> Result<Mesh> {
             signed_area(&p)
         })
         .sum();
-    if (mesh.volume() - area * height).abs() > 1e-6 * (area * height).abs() {
+    let volume = mesh.volume();
+    if (volume - area * height).abs() > 1e-6 * (area * height).abs() {
         return Err(CadError::profile("돌출 부피가 단면적과 일치하지 않습니다"));
     }
-    Ok(mesh)
+    Ok((mesh, volume))
 }
 
 /// 문서의 현재 높이로 단면을 돌출한다.
 pub fn extrude_document(doc: &Document, only: Option<&[EntityId]>) -> Result<Mesh> {
-    extrude_loops(profile_loops(doc, only)?, doc.height_mm())
+    measured_document(doc, only).map(|(mesh, _)| mesh)
+}
+
+/// [`extrude_document`]의 메시와 체적(mm³). 체적을 다시 합산하지 않아도 된다.
+pub fn measured_document(doc: &Document, only: Option<&[EntityId]>) -> Result<(Mesh, f64)> {
+    measured_loops(profile_loops(doc, only)?, doc.height_mm())
 }

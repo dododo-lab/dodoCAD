@@ -53,7 +53,8 @@ struct Worker {
     surface_failed: bool,
     shared: Arc<Shared>,
     /// 마지막으로 게시한 HUD와 레이어의 리비전. 아직 게시하지 않았으면 `None`이다.
-    published_hud_rev: Option<Published>,
+    /// HUD는 그리면서 새로 만든 모델의 요약도 실으므로 모델의 번호까지 본다.
+    published_hud_rev: Option<(Published, Option<u64>)>,
     published_layers_rev: Option<Published>,
 }
 
@@ -112,8 +113,10 @@ impl Worker {
     /// 레이어 응답의 `revision`은 그 목록을 게시한 시점의 값이다. 목록이 그대로면 문자열도 그대로라
     /// 화면이 다시 해석하지 않는다.
     fn publish(&mut self) -> (bool, bool) {
+        // 높이나 문서가 바뀐 직후에도 이전 모델의 요약을 게시하지 않는다.
+        self.session.sync_model();
         let s = &self.session;
-        let hud = Some((s.id(), s.revision()));
+        let hud = Some(((s.id(), s.revision()), s.solid_revision()));
         let layers = Some((s.id(), s.layers_revision()));
         let changed = (hud != self.published_hud_rev, layers != self.published_layers_rev);
         if changed.0 {
@@ -446,11 +449,80 @@ mod tests {
         assert_eq!(f.after(|s| s.toggle_layer(999, "visible", true).map(drop)), (true, false));
         assert_eq!(f.after(|s| s.add_layer("", "#C19AFF").map(drop)), (true, false));
         assert!(!f.hud()["data"]["lastError"].is_null(), "거부된 이유는 HUD로 게시한다");
-        // 형상만 되돌리는 실행 취소도 마찬가지다.
+        // 형상만 되돌리는 실행 취소는 레이어별 개수를 바꾼다.
         f.after(|s| s.set_tool("line"));
         f.after(|s| s.submit_dimension("absolute", "0,0"));
         f.after(|s| s.submit_dimension("absolute", "10,0"));
-        assert_eq!(f.after(Session::undo), (true, false));
+        assert_eq!(f.after(Session::undo), (true, true), "객체 수가 달라진다");
+    }
+
+    /// 객체 수까지 싣지만 포인터·시점·선택은 레이어를 다시 세거나 게시하지 않는다.
+    #[test]
+    fn pointer_work_never_counts_entities_again() {
+        let mut f = Fixture::new();
+        f.after(|s| s.set_tool("select"));
+        let (revision, text) = (f.w.session.layers_revision(), lock(&f.w.shared.layers).clone());
+        for i in 0..1_000 {
+            let x = 200.0 + f64::from(i % 400) * 3.0;
+            let published = match i % 4 {
+                0 => f.touch("hover", x, 0.0, i64::from(i)),
+                1 => f.touch("scroll", x, if i % 8 < 4 { 0.5 } else { -0.5 }, i64::from(i)),
+                2 => {
+                    f.touch("down", x, 0.0, i64::from(i));
+                    f.touch("up", x, 0.0, i64::from(i))
+                }
+                _ => f.after(|s| s.execute_action(r#"{"action":"selectAll"}"#).map(drop)),
+            };
+            assert!(!published.1, "{i}");
+        }
+        assert_eq!((f.w.session.layers_revision(), &*lock(&f.w.shared.layers)), (revision, &text));
+    }
+
+    /// 개수를 바꾸는 모든 편집은 정확히 한 번 게시한다.
+    #[test]
+    fn entity_counts_are_published_with_every_edit() {
+        let mut f = Fixture::new();
+        let act = |text: &'static str| move |s: &mut Session| s.execute_action(text).map(drop);
+        let total = |f: &Fixture| {
+            let layers = f.layers()["data"]["layers"].clone();
+            let counts: Vec<u64> =
+                layers.as_array().unwrap().iter().map(|l| l["entityCount"].as_u64().unwrap()).collect();
+            assert_eq!(counts.iter().sum::<u64>(), f.hud()["data"]["entityCount"]);
+            counts
+        };
+        let start = total(&f);
+        assert_eq!(f.after(act(r#"{"action":"selectAll"}"#)), (true, false));
+        let revision = f.w.session.layers_revision();
+        assert_eq!(f.after(act(r#"{"action":"explode"}"#)), (true, true));
+        assert_eq!(f.w.session.layers_revision(), revision + 1);
+        assert_ne!(total(&f), start);
+        assert_eq!(f.after(act(r#"{"action":"join"}"#)), (true, true));
+        total(&f);
+        assert_eq!(f.after(act(r#"{"action":"setEntityLayer","layerId":5}"#)), (true, true));
+        total(&f);
+        assert_eq!(f.after(act(r#"{"action":"setEntityLayer","layerId":5}"#)), (true, false));
+        assert_eq!(f.after(|s| s.set_tool("delete")), (true, true));
+        total(&f);
+        for _ in 0..4 {
+            assert_eq!(f.after(Session::undo), (true, true));
+        }
+        assert_eq!(total(&f), start);
+        assert_eq!(f.after(Session::redo), (true, true));
+        // 이력 위치가 같은 다른 도면.
+        f.after(|s| s.import_document(&json_io::save(&Document::new("새")).unwrap()));
+        assert_eq!(total(&f).iter().sum::<u64>(), 0);
+    }
+
+    /// 그리면서 처음 만든 모델의 요약은 한 번만 다시 게시한다.
+    #[test]
+    fn model_built_while_drawing_is_published_once() {
+        let mut f = Fixture::new();
+        assert!(f.hud()["data"]["solidSummary"].is_null());
+        f.w.session.with_frame(|_| ());
+        assert_eq!(f.w.publish(), (true, false));
+        assert!(f.hud()["data"]["solidSummary"]["volumeMm3"].as_f64().unwrap() > 0.0);
+        f.w.session.with_frame(|_| ());
+        assert_eq!(f.w.publish(), (false, false));
     }
 
     /// 새 세션의 리비전이 이전 세션과 같은 숫자여도 두 캐시를 모두 버린다.

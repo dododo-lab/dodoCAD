@@ -119,6 +119,7 @@ internal val DraftSaver = listSaver<AppSettings, Any>(
             it.gridStepMm, it.snaps.map(SnapKind::id).joinToString(","), it.textHeightMm, it.extrusionHeightMm,
             it.coordinateDecimals, it.haptics, it.penOnly, it.launchMotion, it.autosaveEnabled,
             it.pdfScope.id, it.pdfOrientation.id, it.pdfShowFrame, it.pdfColorMode.id,
+            it.showGrid,
         )
     },
     restore = { restoreSettings(it) },
@@ -148,6 +149,7 @@ private fun restoreSettings(saved: List<*>): AppSettings {
         pdfOrientation = PdfOrientation.entries.firstOrNull { it.id == saved.getOrNull(10) } ?: default.pdfOrientation,
         pdfShowFrame = flag(11, default.pdfShowFrame),
         pdfColorMode = PdfColorMode.entries.firstOrNull { it.id == saved.getOrNull(12) } ?: default.pdfColorMode,
+        showGrid = flag(13, default.showGrid),
     )
 }
 
@@ -447,6 +449,9 @@ private fun Hint(text: String, modifier: Modifier = Modifier) =
 
 @Composable
 private fun DrawingSection(draft: AppSettings, onChange: (AppSettings) -> Unit) {
+    SwitchRow(R.string.grid_visible, R.string.setting_grid_visible_hint, draft.showGrid) {
+        onChange(draft.copy(showGrid = it))
+    }
     Hint(stringResource(R.string.settings_drawing_hint))
     NumberChoices(R.string.setting_grid, AppSettings.GRID_STEPS_MM, draft.gridStepMm) {
         onChange(draft.copy(gridStepMm = it))

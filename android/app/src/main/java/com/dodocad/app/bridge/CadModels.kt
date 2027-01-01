@@ -76,6 +76,21 @@ enum class LayerProperty(val id: String) {
     Active("active"),
 }
 
+/** 레이어의 선종. [id]는 네이티브와 같다. */
+enum class LayerLineType(val id: String) {
+    Continuous("continuous"),
+    Center("center"),
+    Hidden("hidden"),
+    ;
+
+    companion object {
+        fun of(id: Any?): LayerLineType? = entries.firstOrNull { it.id == id }
+    }
+}
+
+/** 3D 표준 시점. */
+enum class ViewPreset(val id: String) { Iso("iso"), Top("top"), Front("front"), Right("right") }
+
 data class CadCursor(val x: Double, val y: Double, val xPx: Float, val yPx: Float)
 
 /** 현재 벡터의 치수 배지. */
@@ -155,22 +170,28 @@ sealed interface EntityDetails {
         override val kind get() = EntityKind.Rectangle
     }
 
+    /** @property startDeg v0.9까지의 응답이면 `null`이며 치수를 고칠 수 없다. */
     data class Arc(
         override val id: Long,
         val radiusMm: Double,
         val sweepDeg: Double,
         val arcLengthMm: Double,
+        val startDeg: Double? = null,
     ) : EntityDetails {
         override val kind get() = EntityKind.Arc
     }
 
-    /** @property areaMm2 열려 있으면 `null`. */
+    /**
+     * @property areaMm2 열려 있으면 `null`.
+     * @property canClose 닫을 수 있는지. 두 정점에 호가 있는지는 네이티브만 안다.
+     */
     data class Polyline(
         override val id: Long,
         val vertexCount: Int,
         val closed: Boolean,
         val lengthMm: Double,
         val areaMm2: Double?,
+        val canClose: Boolean = vertexCount >= 3,
     ) : EntityDetails {
         override val kind get() = EntityKind.Polyline
     }
@@ -200,6 +221,8 @@ sealed interface EntityDetails {
  * @property layerId 공통 레이어. 서로 다르면 `null`.
  * @property construction 공통 보조선 여부. 서로 다르면 `null`이며 거짓과 구분한다.
  * @property entity 하나만 골랐을 때의 치수.
+ * @property canJoin 끝점이 맞닿아 폴리선으로 이을 수 있는 객체가 있는지.
+ * @property canExplode 선과 호로 나눌 수 있는 객체가 있는지.
  */
 data class SelectionSummary(
     val count: Int,
@@ -208,6 +231,22 @@ data class SelectionSummary(
     val layerId: Long?,
     val construction: Boolean?,
     val entity: EntityDetails?,
+    val canJoin: Boolean = false,
+    val canExplode: Boolean = false,
+    val joinBase: JoinBase? = null,
+    val joinCount: Int? = null,
+    val explodeCount: Int? = null,
+)
+
+data class JoinBase(val layerName: String, val construction: Boolean)
+
+/** 현재 3D 모델의 월드 축 기준 치수와 체적. */
+data class SolidSummary(
+    val widthMm: Double,
+    val depthMm: Double,
+    val heightMm: Double,
+    val volumeMm3: Double,
+    val triangleCount: Int,
 )
 
 data class CadHaptic(val id: Long, val kind: String)
@@ -244,6 +283,11 @@ data class HudState(
     val entityCount: Int = 0,
     /** 선택이 없거나 v0.7까지의 응답이면 `null`. */
     val selectionSummary: SelectionSummary? = null,
+    /** 2D와 3D가 함께 쓰는 격자 표시. 간격이나 그리드 스냅과는 독립이다. */
+    val showGrid: Boolean = true,
+    val viewPreset: ViewPreset? = null,
+    /** 유효한 3D 모델이 없거나 v0.9까지의 응답이면 `null`. */
+    val solidSummary: SolidSummary? = null,
 ) {
     /** PDF 영역을 지정하는 중이라 편집을 잠그는 상태. */
     val capturingPdf: Boolean get() = tool == CadTool.PdfArea
@@ -256,12 +300,20 @@ data class HudState(
     }
 }
 
+/**
+ * @property entityCount 소속 객체 수. 모르면 `null`.
+ * @property editable 네 속성을 모두 받았는지. 모르는 속성을 기본값으로 덮어쓰지 않도록 거짓이면 편집을 막는다.
+ */
 data class LayerInfo(
     val id: Long,
     val name: String,
     val color: Long,
     val visible: Boolean,
     val locked: Boolean,
+    val lineType: LayerLineType = LayerLineType.Continuous,
+    val extrudable: Boolean = true,
+    val entityCount: Int? = null,
+    val editable: Boolean = false,
 )
 
 data class LayerState(val activeId: Long? = null, val layers: List<LayerInfo> = emptyList()) {
@@ -296,6 +348,12 @@ object CadJson {
     private fun JSONObject.finiteOrNull(key: String): Double? =
         (opt(key) as? Number)?.toDouble()?.takeIf(Double::isFinite)
 
+    /** 확장 키의 개수. 음수·소수·범위를 벗어난 값은 `null`이다. */
+    private fun JSONObject.countOrNull(key: String): Int? =
+        finiteOrNull(key)?.takeIf { it in 0.0..Int.MAX_VALUE.toDouble() && it % 1.0 == 0.0 }?.toInt()
+
+    private fun JSONObject.flag(key: String, fallback: Boolean): Boolean = opt(key) as? Boolean ?: fallback
+
     private fun JSONObject.px(key: String): Float = getDouble(key).toFloat()
 
     private fun <T> JSONArray.map(read: JSONArray.(Int) -> T): List<T> = List(length()) { read(it) }
@@ -311,8 +369,9 @@ object CadJson {
     private fun selectionSummary(data: JSONObject): SelectionSummary? = try {
         data.objectOrNull("selectionSummary")?.run {
             val counts = getJSONObject("counts")
+            val selected = getInt("count")
             SelectionSummary(
-                count = getInt("count"),
+                count = selected,
                 counts = EntityKind.entries.filter { counts.has(it.id) }.associateWith { counts.getInt(it.id) },
                 bounds = getJSONObject("bounds").run {
                     SelectionBounds(
@@ -323,10 +382,29 @@ object CadJson {
                 layerId = if (isNull("layerId")) null else getLong("layerId"),
                 construction = if (isNull("construction")) null else getBoolean("construction"),
                 entity = objectOrNull("entity")?.let(::entityDetails),
+                canJoin = flag("canJoin", false),
+                canExplode = flag("canExplode", false),
+                joinCount = countOrNull("joinCount")?.takeIf { it in 2..selected },
+                explodeCount = countOrNull("explodeCount")?.takeIf { it in 1..selected },
+                joinBase = (opt("joinBase") as? JSONObject)?.let {
+                    val name = it.opt("layerName") as? String
+                    val construction = it.opt("construction") as? Boolean
+                    if (!name.isNullOrBlank() && construction != null) JoinBase(name, construction) else null
+                },
             )
         }
     } catch (_: JSONException) {
         null
+    }
+
+    private fun solidSummary(data: JSONObject): SolidSummary? = (data.opt("solidSummary") as? JSONObject)?.run {
+        SolidSummary(
+            widthMm = finiteOrNull("widthMm") ?: return null,
+            depthMm = finiteOrNull("depthMm") ?: return null,
+            heightMm = finiteOrNull("heightMm") ?: return null,
+            volumeMm3 = finiteOrNull("volumeMm3") ?: return null,
+            triangleCount = countOrNull("triangleCount") ?: return null,
+        )
     }
 
     private fun entityDetails(json: JSONObject): EntityDetails? = json.run {
@@ -340,13 +418,18 @@ object CadJson {
                 id, getDouble("widthMm"), getDouble("heightMm"), getDouble("rotationDeg"), getDouble("areaMm2"),
             )
 
-            EntityKind.Arc ->
-                EntityDetails.Arc(id, getDouble("radiusMm"), getDouble("sweepDeg"), getDouble("arcLengthMm"))
-
-            EntityKind.Polyline -> EntityDetails.Polyline(
-                id, getInt("vertexCount"), getBoolean("closed"), getDouble("lengthMm"),
-                if (isNull("areaMm2")) null else getDouble("areaMm2"),
+            EntityKind.Arc -> EntityDetails.Arc(
+                id, getDouble("radiusMm"), getDouble("sweepDeg"), getDouble("arcLengthMm"), finiteOrNull("startDeg"),
             )
+
+            EntityKind.Polyline -> {
+                val vertices = getInt("vertexCount")
+                EntityDetails.Polyline(
+                    id, vertices, getBoolean("closed"), getDouble("lengthMm"),
+                    if (isNull("areaMm2")) null else getDouble("areaMm2"),
+                    flag("canClose", vertices >= 3),
+                )
+            }
 
             EntityKind.Text ->
                 EntityDetails.Text(id, getString("content"), getDouble("heightMm"), getDouble("rotationDeg"))
@@ -389,7 +472,7 @@ object CadJson {
                 selection = data.getJSONArray("selection").map(JSONArray::getLong),
                 dimensionValue = data.objectOrNull("dimension")?.getString("value"),
                 heightMm = data.getDouble("heightMm"),
-                // v1.0 응답에는 아래 두 키가 없다.
+                // v1.0 응답에는 아래 확장 키가 없다.
                 gridStepMm = data.optDouble("gridStepMm", HudState.DEFAULT_GRID_STEP_MM),
                 textPrompt = data.objectOrNull("textPrompt")?.run {
                     CadTextPrompt(getDouble("x"), getDouble("y"), getDouble("defaultHeightMm"))
@@ -406,7 +489,7 @@ object CadJson {
                 measure = data.objectOrNull("measure")?.getString("text"),
                 loupe = data.objectOrNull("loupe")?.run { CadLoupe(px("xPx"), px("yPx"), px("radiusPx")) },
                 warnings = response.warnings,
-                // v1.3까지의 응답에는 아래 두 키가 없다.
+                // v1.3까지의 응답에는 아래 확장 키가 없다.
                 pdfRegion = data.objectOrNull("pdfRegion")?.run {
                     PdfRegion(
                         getDouble("minX"), getDouble("minY"), getDouble("maxX"), getDouble("maxY"),
@@ -416,11 +499,14 @@ object CadJson {
                 pdfDraftSize = data.objectOrNull("pdfDraftSize")?.run {
                     PdfDraftSize(getDouble("widthMm"), getDouble("heightMm"))
                 },
-                // v0.6까지의 응답에는 아래 두 키가 없다.
+                // v0.6까지의 응답에는 아래 확장 키가 없다.
                 zoomPxPerMm = data.finiteOrNull("zoomPxPerMm")?.takeIf { it > 0.0 } ?: 0.0,
-                entityCount = data.finiteOrNull("entityCount")
-                    ?.takeIf { it in 0.0..Int.MAX_VALUE.toDouble() && it % 1.0 == 0.0 }?.toInt() ?: 0,
+                entityCount = data.countOrNull("entityCount") ?: 0,
                 selectionSummary = selectionSummary(data),
+                // v0.9까지의 응답에는 아래 확장 키가 없다.
+                viewPreset = ViewPreset.entries.firstOrNull { it.id == data.opt("viewPreset") },
+                showGrid = data.flag("showGrid", true),
+                solidSummary = solidSummary(data),
             )
         } catch (_: JSONException) {
             null
@@ -434,12 +520,18 @@ object CadJson {
             LayerState(
                 activeId = if (data.isNull("activeId")) null else data.getLong("activeId"),
                 layers = data.getJSONArray("layers").map(JSONArray::getJSONObject).map {
+                    val lineType = LayerLineType.of(it.opt("lineType"))
+                    val extrudable = it.opt("extrudable") as? Boolean
                     LayerInfo(
                         id = it.getLong("id"),
                         name = it.getString("name"),
                         color = 0xFF000000 or it.getString("color").removePrefix("#").toLong(16),
                         visible = it.getBoolean("visible"),
                         locked = it.getBoolean("locked"),
+                        lineType = lineType ?: LayerLineType.Continuous,
+                        extrudable = extrudable ?: true,
+                        entityCount = it.countOrNull("entityCount"),
+                        editable = lineType != null && extrudable != null,
                     )
                 },
             )

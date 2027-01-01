@@ -12,7 +12,9 @@ import com.dodocad.app.bridge.CadTouchEvent
 import com.dodocad.app.bridge.DimensionField
 import com.dodocad.app.bridge.EntityDetails
 import com.dodocad.app.bridge.HudState
+import com.dodocad.app.bridge.LayerLineType
 import com.dodocad.app.bridge.LayerProperty
+import com.dodocad.app.bridge.ViewPreset
 import com.dodocad.app.viewmodel.AutosaveOutcome
 import com.dodocad.app.viewmodel.AutosaveRecovery
 import com.dodocad.app.viewmodel.CadActions
@@ -277,6 +279,62 @@ class NativeBridgeTest {
             bridge.close()
         }
         assertEquals("INVALID_HANDLE", bridge.executeAction(CadActions.selectAll()).error?.code)
+    }
+
+    /** v0.10에서 더한 액션. 진입점은 그대로 하나이고, 결과는 HUD와 레이어 응답에 실려 온다. */
+    @Test
+    fun executesTopologyLayerAndViewActions() {
+        val bridge = checkNotNull(CadNativeBridge.create(2f))
+        fun hud() = checkNotNull(CadJson.hud(bridge.hudJson()))
+        fun layers() = checkNotNull(CadJson.layers(bridge.layersJson())).layers
+        fun changed(request: String): Boolean {
+            val response = bridge.executeAction(request)
+            assertTrue("$request: ${response.error}", response.ok)
+            return response.data!!.getBoolean("changed")
+        }
+        try {
+            assertTrue(hud().showGrid)
+            assertTrue(changed(CadActions.setGridVisible(false)))
+            assertFalse(changed(CadActions.setGridVisible(false)))
+            assertFalse(hud().showGrid)
+            assertEquals(hud().entityCount, layers().sumOf { it.entityCount!! })
+
+            assertTrue(changed(CadActions.updateLayer(2, " 가공선 ", "#123456", LayerLineType.Hidden, true)))
+            val layer = layers().first { it.id == 2L }
+            assertEquals(Triple("가공선", 0xFF123456, LayerLineType.Hidden), Triple(layer.name, layer.color, layer.lineType))
+            assertEquals("name", bridge.executeAction(CadActions.updateLayer(3, "가공선", "#123456", LayerLineType.Center, false)).error?.field)
+
+            assertEquals("INVALID_EVENT", bridge.executeAction(CadActions.setView3D(ViewPreset.Top)).error?.code)
+            bridge.setSolidMode(true)
+            for (preset in ViewPreset.entries) assertTrue(bridge.executeAction(CadActions.setView3D(preset)).ok)
+            val solid = checkNotNull(hud().solidSummary)
+            assertTrue(solid.volumeMm3 > 0 && solid.triangleCount > 0)
+            assertTrue(bridge.submitDimension(DimensionField.Height, "40").ok)
+            assertEquals(40.0, hud().solidSummary!!.heightMm, 1e-9)
+            bridge.setSolidMode(false)
+
+            // 세 선을 잇고, 닫았다가 다시 나눈다.
+            assertTrue(changed(CadActions.selectAll()))
+            bridge.setTool(CadTool.Delete)
+            bridge.setTool(CadTool.Line)
+            for (point in listOf("0,0", "30,0", "30,20", "0,20")) {
+                assertTrue(bridge.submitDimension(DimensionField.Absolute, point).ok)
+            }
+            assertTrue(changed(CadActions.selectAll()))
+            assertTrue(hud().selectionSummary!!.run { canJoin && !canExplode })
+            assertTrue(changed(CadActions.join()))
+            val joined = hud().selectionSummary!!.entity as EntityDetails.Polyline
+            assertTrue(joined.canClose && !joined.closed)
+            assertTrue(changed(CadActions.setPolylineClosed(joined.id, true)))
+            assertEquals(600.0, (hud().selectionSummary!!.entity as EntityDetails.Polyline).areaMm2!!, 1e-9)
+            assertTrue(changed(CadActions.explode()))
+            assertEquals(4, hud().selection.size)
+            bridge.undo()
+            assertTrue(changed(CadActions.setGridVisible(true)))
+            assertEquals(listOf(joined.id), hud().selection)
+        } finally {
+            bridge.close()
+        }
     }
 
     /** 실제 저장 형식과 오류 코드로 확인하는 자동 저장 복구. */

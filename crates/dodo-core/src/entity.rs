@@ -178,6 +178,12 @@ impl Geometry {
         matches!(self, Self::Circle { .. } | Self::Rectangle { .. } | Self::Polyline { closed: true, .. })
     }
 
+    /// 닫았을 때 면적을 가질 수 있는 폴리선인지. 정점이 둘이면 호가 하나는 있어야 한다.
+    pub fn can_close(&self) -> bool {
+        let Self::Polyline { vertices, .. } = self else { return false };
+        vertices.len() >= 3 || (vertices.len() == 2 && vertices.iter().any(|v| v.bulge.abs() > 1e-12))
+    }
+
     pub fn is_annotation(&self) -> bool {
         matches!(self, Self::Dimension { .. } | Self::Text { .. })
     }

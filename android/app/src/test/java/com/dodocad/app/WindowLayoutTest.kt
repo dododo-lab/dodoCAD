@@ -3,6 +3,7 @@ package com.dodocad.app
 import androidx.compose.ui.unit.dp
 import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.HudState
+import com.dodocad.app.ui.components.SolidLayout
 import com.dodocad.app.ui.layout.WindowLayout
 import com.dodocad.app.ui.layout.WindowLayout.CompactLandscape
 import com.dodocad.app.ui.layout.WindowLayout.ExpandedTablet
@@ -81,5 +82,17 @@ class WindowLayoutTest {
         assertEquals("5", draft.copy(hud = height(42.0)).keypad.text)
         val overlay = CadUiState(hud = height(18.0)).on(Phone).show(CadPanel.Keypad)
         assertEquals("18.00", overlay.copy(hud = height(42.0)).keypad.text)
+    }
+
+    /** 3D 조작은 기기 이름이 아니라 도면 영역의 크기로 배치를 고른다. */
+    @Test
+    fun solidControlsFollowTheCanvas() {
+        fun of(width: Int, height: Int) = SolidLayout.of(width.dp, height.dp)
+        for ((w, h) in listOf(296 to 560, 336 to 180, 509 to 340, 576 to 800, 900 to 350)) {
+            assertEquals("$w×$h", SolidLayout.Stacked, of(w, h))
+        }
+        for ((w, h) in listOf(510 to 349, 800 to 200)) assertEquals("$w×$h", SolidLayout.Split, of(w, h))
+        for ((w, h) in listOf(510 to 199, 700 to 150)) assertEquals("$w×$h", SolidLayout.TopRow, of(w, h))
+        assertEquals(listOf(true, false), listOf(239, 240).map { SolidLayout.collapses(it.dp) })
     }
 }

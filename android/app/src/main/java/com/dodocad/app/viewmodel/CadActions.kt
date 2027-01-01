@@ -3,7 +3,9 @@ package com.dodocad.app.viewmodel
 import androidx.annotation.StringRes
 import com.dodocad.app.R
 import com.dodocad.app.bridge.EntityDetails
+import com.dodocad.app.bridge.LayerLineType
 import com.dodocad.app.bridge.SelectionBounds
+import com.dodocad.app.bridge.ViewPreset
 import com.dodocad.app.ui.components.editable
 import com.dodocad.app.ui.components.toFiniteOrNull
 import java.math.BigInteger
@@ -30,6 +32,28 @@ object CadActions {
         *values.map { (field, value) -> field.key to value }.toTypedArray(),
     )
 
+    fun join(): String = action("join")
+
+    fun explode(): String = action("explode")
+
+    fun setPolylineClosed(id: Long, closed: Boolean): String =
+        action("updateEntity", "id" to id, "kind" to "polyline", "closed" to closed)
+
+    /** @param colorHex `#RRGGBB`. */
+    fun updateLayer(layerId: Long, name: String, colorHex: String, lineType: LayerLineType, extrudable: Boolean): String =
+        action(
+            "updateLayer",
+            "layerId" to layerId,
+            "name" to name,
+            "colorHex" to colorHex,
+            "lineType" to lineType.id,
+            "extrudable" to extrudable,
+        )
+
+    fun setGridVisible(visible: Boolean): String = action("setGridVisible", "visible" to visible)
+
+    fun setView3D(preset: ViewPreset): String = action("setView3D", "preset" to preset.id)
+
     fun rectangularArray(rows: Int, cols: Int, dx: Double, dy: Double): String =
         action("rectangularArray", "rows" to rows, "cols" to cols, "dx" to dx, "dy" to dy)
 
@@ -49,6 +73,12 @@ enum class PropertyField(val key: String, val positive: Boolean = false) {
     Width("widthMm", positive = true),
     Height("heightMm", positive = true),
     Rotation("rotationDeg"),
+
+    /** 호의 각도. +X 기준 반시계가 양수다. */
+    StartAngle("startDeg"),
+
+    /** 음수면 시계 방향으로 그린 뒤 네이티브가 같은 궤적의 반시계 호로 바꾼다. */
+    SweepAngle("sweepDeg"),
     Content("content"),
 }
 
@@ -63,7 +93,17 @@ private val EntityDetails.values: Map<PropertyField, Any>
         is EntityDetails.Text ->
             mapOf(PropertyField.Content to content, PropertyField.Height to heightMm, PropertyField.Rotation to rotationDeg)
 
-        is EntityDetails.Arc, is EntityDetails.Polyline, is EntityDetails.Dimension -> emptyMap()
+        is EntityDetails.Arc -> if (startDeg == null) {
+            emptyMap()
+        } else {
+            mapOf(
+                PropertyField.Radius to radiusMm,
+                PropertyField.StartAngle to startDeg,
+                PropertyField.SweepAngle to sweepDeg,
+            )
+        }
+
+        is EntityDetails.Polyline, is EntityDetails.Dimension -> emptyMap()
     }
 
 /**
@@ -85,6 +125,7 @@ data class PropertyDraft(val entity: EntityDetails, private val edits: Map<Prope
 
     fun invalid(field: PropertyField): Boolean = changed(field) && when (field) {
         PropertyField.Content -> text(field).isBlank()
+        PropertyField.SweepAngle -> text(field).toFiniteOrNull().let { it == null || it == 0.0 || abs(it) >= 360.0 }
         else -> text(field).toFiniteOrNull().let { it == null || (field.positive && it <= 0.0) }
     }
 
@@ -241,3 +282,6 @@ data class ArrayDraft(
         }
     }
 }
+
+/** 초기 세션, 복구, 도면 교체와 설정 변경에 같은 표시 명령을 사용한다. */
+internal fun AppSettings.gridAction(): String = CadActions.setGridVisible(showGrid)

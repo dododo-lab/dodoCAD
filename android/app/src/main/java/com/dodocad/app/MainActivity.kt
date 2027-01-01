@@ -18,7 +18,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,7 +39,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -108,8 +106,10 @@ import com.dodocad.app.ui.components.CadIcons
 import com.dodocad.app.ui.components.ConfirmDialog
 import com.dodocad.app.ui.components.CrosshairLoupeOverlay
 import com.dodocad.app.ui.components.DimensionKeypad
+import com.dodocad.app.ui.components.FloatingSurface
 import com.dodocad.app.ui.components.HeightSlider
 import com.dodocad.app.ui.components.LayerActions
+import com.dodocad.app.ui.components.LayerDialogs
 import com.dodocad.app.ui.components.LaunchSplashOverlay
 import com.dodocad.app.ui.components.LayerSheet
 import com.dodocad.app.ui.components.PdfCaptureBar
@@ -118,6 +118,7 @@ import com.dodocad.app.ui.components.PrecisionHud
 import com.dodocad.app.ui.components.PropertiesActions
 import com.dodocad.app.ui.components.PropertiesSheet
 import com.dodocad.app.ui.components.SettingsDialog
+import com.dodocad.app.ui.components.SolidControls
 import com.dodocad.app.ui.components.TabletToolRail
 import com.dodocad.app.ui.components.TextInputDialog
 import com.dodocad.app.ui.components.TopBarActions
@@ -308,6 +309,8 @@ private fun CadScreen(viewModel: CadViewModel) {
         )
     }
 
+    LayerDialogs(state, rememberLayerActions(viewModel))
+
     state.hud.selectionSummary?.takeIf { state.arrayOpen }?.let { summary ->
         ArrayDialog(
             summary = summary,
@@ -369,6 +372,19 @@ private fun CadScreen(viewModel: CadViewModel) {
             onCancel = viewModel::cancelDiscard,
         )
     }
+}
+
+@Composable
+private fun rememberLayerActions(viewModel: CadViewModel): LayerActions = remember(viewModel) {
+    LayerActions(
+        change = viewModel::setLayer,
+        open = viewModel::openLayerDialog,
+        close = viewModel::closeLayerDialog,
+        add = viewModel::addLayer,
+        update = viewModel::updateLayer,
+        delete = viewModel::deleteLayer,
+        edited = viewModel::clearLayerError,
+    )
 }
 
 /** 도면을 읽는 동안 조작을 막는다. 키보드 단축키는 `CadKeyboardShortcuts.allowed`가 막는다. */
@@ -605,7 +621,7 @@ private fun Modifier.locked(locked: Boolean): Modifier = if (!locked) this else 
     }
 
 /**
- * PDF 캡처 막대, 도면 가장자리의 좌표 표시줄, 맞춤·입력 버튼, 알림과 태블릿의 3D 높이 막대.
+ * PDF 캡처 막대, 도면 가장자리의 좌표 표시줄, 맞춤·입력 버튼과 알림. 3D에서는 모델 요약과 표준 시점, 태블릿의 높이 막대.
  *
  * @param propertiesFocus 속성 버튼의 초점. 속성을 도크의 탭으로 여는 배치에서는 `null`이며 버튼도 없다.
  */
@@ -619,10 +635,26 @@ private fun CanvasControls(
     propertiesFocus: FocusRequester?,
     modifier: Modifier,
 ) {
-    val solid = state.hud.solid
     val capturing = state.hud.capturingPdf
+    if (state.hud.solid) {
+        SolidControls(
+            state.hud.solidSummary,
+            state.hud.viewPreset,
+            onPreset = viewModel::setView3D,
+            fit = { BarButton(CadIcons.Fit, R.string.tool_fit) { viewModel.selectTool(CadTool.Fit) } },
+            // 휴대전화에서는 하단 도구 막대에 높이가 있다.
+            height = if (!tablet) {
+                null
+            } else {
+                { FloatingSurface { HeightSlider(state.hud.heightMm, viewModel::setHeight, viewModel::openKeypad) } }
+            },
+            snackbar = { CanvasSnackbar(snackbar) },
+            modifier = modifier.padding(12.dp),
+        )
+        return
+    }
     Box(modifier.fillMaxSize().padding(12.dp)) {
-        if (!solid && !capturing) {
+        if (!capturing) {
             PrecisionHud(
                 state.hud,
                 state.settings.coordinateDecimals,
@@ -631,10 +663,9 @@ private fun CanvasControls(
                 modifier = Modifier.align(Alignment.BottomStart).padding(end = 60.dp),
             )
         }
-        // 태블릿 3D에서는 하단 중앙의 높이 막대에 자리를 내준다.
-        Column(Modifier.align(if (tablet && solid) Alignment.TopEnd else Alignment.BottomEnd)) {
+        Column(Modifier.align(Alignment.BottomEnd)) {
             BarButton(CadIcons.Fit, R.string.tool_fit) { viewModel.selectTool(CadTool.Fit) }
-            if (!solid && !capturing) {
+            if (!capturing) {
                 BarButton(CadIcons.Keypad, R.string.keypad, active = state.panel == CadPanel.Keypad) {
                     viewModel.togglePanel(CadPanel.Keypad)
                 }
@@ -647,17 +678,6 @@ private fun CanvasControls(
                 }
             }
         }
-        if (tablet && solid) {
-            Surface(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp).widthIn(max = 480.dp).fillMaxWidth(),
-                shape = PanelShape,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                HeightSlider(state.hud.heightMm, viewModel::setHeight, viewModel::openKeypad)
-            }
-        }
-        val colors = MaterialTheme.colorScheme
         Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
             if (capturing) {
                 val pdfOptions = remember(viewModel) {
@@ -673,16 +693,22 @@ private fun CanvasControls(
                     onCancel = viewModel::cancelPdfArea,
                 )
             }
-            SnackbarHost(snackbar) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    containerColor = colors.surfaceContainerHigh,
-                    contentColor = colors.onSurface,
-                    actionColor = colors.primary,
-                    dismissActionContentColor = colors.onSurfaceVariant,
-                )
-            }
+            CanvasSnackbar(snackbar)
         }
+    }
+}
+
+@Composable
+private fun CanvasSnackbar(state: SnackbarHostState) {
+    val colors = MaterialTheme.colorScheme
+    SnackbarHost(state) { data ->
+        Snackbar(
+            snackbarData = data,
+            containerColor = colors.surfaceContainerHigh,
+            contentColor = colors.onSurface,
+            actionColor = colors.primary,
+            dismissActionContentColor = colors.onSurfaceVariant,
+        )
     }
 }
 
@@ -765,12 +791,12 @@ private fun Panel(
             }
         }
         when (state.panel) {
-            CadPanel.Layers -> {
-                val actions = remember(viewModel) {
-                    LayerActions(viewModel::setLayer, viewModel::addLayer, viewModel::deleteLayer)
-                }
-                LayerSheet(state.layers, actions, Modifier.weight(1f, fill = false))
-            }
+            CadPanel.Layers -> LayerSheet(
+                state.layers,
+                state.layerDialog,
+                rememberLayerActions(viewModel),
+                Modifier.weight(1f, fill = false),
+            )
 
             CadPanel.Properties -> {
                 val actions = remember(viewModel) {
@@ -781,6 +807,9 @@ private fun Panel(
                         setConstruction = viewModel::setEntityConstruction,
                         edit = viewModel::editProperty,
                         apply = viewModel::updateEntity,
+                        join = viewModel::joinSelection,
+                        explode = viewModel::explodeSelection,
+                        setClosed = viewModel::setPolylineClosed,
                         openArray = viewModel::openArray,
                         typing = viewModel::setTyping,
                     )
@@ -884,6 +913,7 @@ private fun rememberFileActions(viewModel: CadViewModel): TopBarActions {
         redo = viewModel::redo,
         setSnap = viewModel::setSnap,
         setGridStep = viewModel::setGridStep,
+        setGridVisible = viewModel::setGridVisible,
         toggleLayers = { viewModel.togglePanel(CadPanel.Layers) },
         toggleInspector = viewModel::toggleInspector,
         setHaptics = viewModel::setHaptics,

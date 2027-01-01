@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 dodo-core.workspace = true
 dodo-render.workspace = true
+glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 jni = "0.22"

@@ -47,7 +47,7 @@ function pdfSummary(v,range=pdfLabels.pdfScope[v.pdfScope]){
   v.pdfShowFrame?'도면틀 포함':'도면틀 제외',pdfLabels.pdfColorMode[v.pdfColorMode]].join(' · ')
 }
 let areaMode=null;
-const defaults={pdfScope:'all',pdfOrientation:'auto',pdfShowFrame:true,pdfColorMode:'color',gridStepMm:10,textHeightMm:5,extrusionHeightMm:18,coordinateDecimals:2,
+const defaults={showGrid:true,pdfScope:'all',pdfOrientation:'auto',pdfShowFrame:true,pdfColorMode:'color',gridStepMm:10,textHeightMm:5,extrusionHeightMm:18,coordinateDecimals:2,
  snaps:['끝점','중간점','중심','교차점','수직','사분점'],haptics:true,penOnly:false,launchMotion:true,autosaveEnabled:true};
 const storageKey='dodoCAD.settings.v5';
 let prefs=structuredClone(defaults);
@@ -65,12 +65,12 @@ try{
 }catch{}
 const tabs={Draw:['선택','선','폴리선','원','호','사각형','문자'],Edit:['이동','복사','회전','배율','대칭','옵셋','자르기','연장','모깎기','모따기','삭제'],Measure:['거리','각도','반경','면적'],'3D':['돌출','오빗','맞춤']};
 const palette=['#DCEAFA','#71CEFF','#F1B971','#50E4CF','#ACBBD0','#C19AFF','#EB96CF','#FFF28C'];
-let layers=['외곽','볼트 홀','중심선','치수'].map((name,id)=>({id,name,color:palette[id],show:true,lock:false}));
+let layers=['외곽','볼트 홀','중심선','치수'].map((name,id)=>({id,name,color:id===2?'#F6AF63':palette[id],show:true,lock:false,lineType:id===2?'center':'continuous',extrudable:id<2}));
 let items=layers.map(l=>({layer:l.id,m:[1,0,0,1,0,0]})),active=0,nextId=4;
 let allSelected=false,firstEdge=null,distanceMm=5,radiusMm=5,previousLength='70';
 const chosen=i=>allSelected?layer(i).show&&!layer(i).lock:selected===i;
 const selection=()=>items.map((_,i)=>i).filter(chosen);
-let stepMm=10,base=null,ghost=null,drag=null;
+let stepMm=prefs.gridStepMm,base=null,ghost=null,drag=null;
 const holes=[[-60,-25],[60,-25],[60,25],[-60,25]], corners=[[-68,-45],[68,-45],[80,-33],[80,33],[68,45],[-68,45],[-80,33],[-80,-33]];
 const snaps=[], add=(x,y,type,i=0)=>snaps.push({x,y,type,i});
 corners.forEach(([x,y],i)=>{const [a,b]=corners[(i+1)%8];add(x,y,'Endpoint');add((x+a)/2,(y+b)/2,'Midpoint')});
@@ -83,7 +83,7 @@ add(0,0,'Intersection',2);
 const colors={Endpoint:'#63ed99',Midpoint:'#48ddff',Center:'#ffab58',Quadrant:'#c19aff',Intersection:'#ffe16b',Grid:'#99baff'};
 const snapLabel={Endpoint:'끝점',Midpoint:'중간점',Center:'중심',Quadrant:'사분점',Intersection:'교차',Grid:'그리드',Perpendicular:'수직',Ortho:'직교',Polar:'극좌표'};
 const enabled=new Set(Object.keys(colors).slice(0,-1));
-let W,H,s,ox,oy,zoom=1,dx=0,dy=0,yaw=.55,pitch=.82,h=18,tab='Draw',tool='선',grid=true,point=null,snap=null,selected=-1,popup='',field=0;
+let W,H,s,ox,oy,zoom=1,dx=0,dy=0,yaw=.55,pitch=.82,h=18,tab='Draw',tool='선',grid=prefs.showGrid,point=null,snap=null,selected=-1,popup='',field=0;
 const values=['70','0','0,0','@0,0'], fields=['길이','각도','x,y','@dx,dy'],past=[],future=[];
 const is3=()=>tab==='3D', narrow=()=>W<620;
 const frame=$('frame');
@@ -111,8 +111,11 @@ function setHeight(value){
  if(inspector==='입력')sheet();
  paint()
 }
-function fit(){zoom=1;dx=dy=0;yaw=.55;pitch=.82;point=snap=null;paint()}
+const views={등각:[.55,.82],평면:[0,85*Math.PI/180],정면:[0,Math.PI/36],측면:[Math.PI/2,Math.PI/36]};
+let preset='등각',example=null;
+function fit(){zoom=1;dx=dy=0;point=snap=null;paint()}
 function choose(t,k=tabs[t][0]){
+ example=null;
  firstEdge=null;
  if(isCorner()||isCorner(k))point=snap=null;
  if(isCorner()&&!isCorner(k))values[0]=previousLength;
@@ -140,13 +143,13 @@ function ui(){
  for(const [id,a,b] of [['undo',past,future],['redo',future,past]]){
  const el=button(top,id,()=>historyStep(a,b));el.id=id;el.disabled=!a.length}
  if(tablet)button(top,'펜 전용',()=>{penOnly=!penOnly;prefs.penOnly=penOnly;persistPrefs();ui();$('pen').focus()},penOnly,'펜 전용','Draw').id='pen';
- button(top,'스냅',()=>panel('스냅'),!!enabled.size&&!is3()).disabled=is3();
+ button(top,'스냅',()=>panel('스냅'),popup==='스냅'||grid).title='격자 표시 · 그리드 간격'+(is3()?'':' · 스냅');
  if(tablet){
  const toggle=button(top,'인스펙터',()=>panel(inspector?'':lastPanel),!!inspector,'','레이어');
  toggle.setAttribute('aria-expanded',!!inspector)
  }else button(top,'레이어',()=>panel('레이어'),inspector==='레이어');
  const rail=$('rail');rail.replaceChildren();
- button(rail,'맞춤',fit);button(rail,'격자',()=>{grid=!grid;ui()},grid);
+ button(rail,'맞춤',fit);if(!is3())button(rail,'격자',toggleGrid,grid);
  if(!is3())button(rail,'입력',commandInput,inspector==='입력');
  if(!expanded&&!is3()){
   const b=button(rail,'속성',()=>panel('속성'),inspector==='속성');
@@ -162,6 +165,14 @@ function ui(){
  const current=$('tools').querySelector('.active');
  if(expanded&&current){const list=$('tools');list.scrollTop=current.offsetTop-list.offsetTop-(list.clientHeight-current.offsetHeight)/2}
  else if(current)$('tools').scrollLeft=current.offsetLeft-current.parentNode.offsetLeft-($('tools').clientWidth-current.offsetWidth)/2;
+ $('views').hidden=$('solidInfo').hidden=!is3();
+ $('views').replaceChildren();
+ if(is3())for(const [name,angles] of Object.entries(views)){
+  const b=button($('views'),name,()=>{
+   [yaw,pitch]=angles;preset=name;fit();markView()
+  },preset===name,name,'');
+  b.dataset.view=name
+ }
  $('coords').hidden=is3();$('height').hidden=!is3();
  $('help').textContent=is3()?'드래그로 오빗 회전 · 휠로 확대 · 슬라이더로 높이 조절':'드래그로 이동 · 휠로 확대 · 좌표를 눌러 치수 입력';
  if(!isCorner()&&instructions())$('help').textContent=tool==='배율'?'기준점 지정 후 좌표를 눌러 배율 입력 · 다른 위치에서 드래그해 조절':'캔버스에서 '+instructions()+' · Esc로 취소';
@@ -178,17 +189,19 @@ function panel(p){
  }else inspector='';
  ui()
 }
-const snapshot=()=>JSON.stringify({layers,items,active});
+const snapshot=()=>JSON.stringify({layers,items,active,example,selected,allSelected});
 function save(){past.push(snapshot());future.length=0}
-function resetEdit(){allSelected=false;firstEdge=null;base=ghost=drag=null;point=snap=null;selected=-1}
+function resetEdit(){example=null;allSelected=false;firstEdge=null;base=ghost=drag=null;point=snap=null;selected=-1}
 function historyStep(a,b){
  if(!a.length)return;
  b.push(snapshot());
- ({layers,items,active}=JSON.parse(a.pop()));resetEdit();ui()
+ resetEdit();({layers,items,active,example,selected,allSelected}=JSON.parse(a.pop()));if(example&&!is3())inspector="속성";ui()
 }
 function toggle(l,key){save();l[key]=!l[key];resetEdit();ui()}
 const dialog=$('editor');
+let formOrigin;
 function form(title,detail,html,submit,action='확인'){
+ formOrigin=document.activeElement.getAttribute('aria-label');
  $('heading').textContent=title;$('detail').textContent=detail;
  $('inputs').innerHTML=html;$('error').textContent='';
  $('apply').textContent=action;$('apply').classList.toggle('danger',action==='삭제');
@@ -204,26 +217,36 @@ function form(title,detail,html,submit,action='확인'){
 $('cancel').onclick=()=>dialog.close();
 dialog.onclose=()=>{
  if(tool==='문자')point=snap=null;
- const origin=inspector?$(expanded?'dock':'panel').querySelector('button'):$('tools').querySelector('.active');
+ const origin=[...document.querySelectorAll('aside button')].find(b=>formOrigin&&b.getAttribute('aria-label')===formOrigin)??(inspector?$(expanded?'dock':'panel').querySelector('button'):$('tools').querySelector('.active'));
  origin?.focus({preventScroll:true});paint()
 };
-function addLayer(){
- let color=palette[0];
- form('레이어 추가','추가한 레이어가 활성화됩니다.',
+function addLayer(current=null){
+ let color=current?.color||palette[0];
+ form(current?'레이어 편집':'레이어 추가',current?'레이어 속성을 한 번에 적용합니다.':'추가한 레이어가 활성화됩니다.',
  '<label>레이어 이름<input id="layerName" autocomplete="off"></label>색상<div class="palette" role="group" aria-label="레이어 색상"></div>',()=>{
   const name=$('layerName').value.trim();
-  if(!name||layers.some(l=>l.name===name))return '중복되지 않는 이름을 입력하세요.';
-  save();active=nextId++;layers.push({id:active,name,color,show:true,lock:false})
- },'추가');
+  if(!name||[...name].length>255||/[\x00-\x1f\x7f]/.test(name))return '이름은 제어 문자 없이 1~255자로 입력하세요.';
+  if(layers.some(l=>l!==current&&l.name.toLowerCase()===name.toLowerCase()))return '중복되지 않는 이름을 입력하세요.';
+  if(current){
+   const next={name,color,lineType:$('lineType').value,extrudable:$('extrudable').checked};
+   if(Object.keys(next).some(k=>current[k]!==next[k])){save();Object.assign(current,next)}
+  }else{save();active=nextId++;layers.push({id:active,name,color,show:true,lock:false,lineType:'continuous',extrudable:true})}
+ },current?'적용':'추가');
+ if(current){
+  $('layerName').value=current.name;
+  $('inputs').insertAdjacentHTML('beforeend','<label>선종<select id="lineType"><option value="continuous">실선</option><option value="center">중심선</option><option value="hidden">숨은선</option></select></label><label class="switch"><input type="checkbox" id="extrudable">3D 돌출 단면에 포함</label>');
+  $('lineType').value=current.lineType;$('extrudable').checked=current.extrudable
+ }
  const host=dialog.querySelector('.palette');
- for(const hex of palette){
+ for(const hex of new Set([...palette,color])){
   const b=button(host,hex,()=>{
    color=hex;
    for(const el of host.children){
     const on=el===b;el.classList.toggle('active',on);el.setAttribute('aria-pressed',on);el.textContent=on?'✓':''
    }
   },hex===color,hex===color?'✓':'');
-  b.setAttribute('aria-label',['외곽','볼트 홀','중심선','치수','숨은선','보조선','해치','주석'][palette.indexOf(hex)]+' '+hex);b.type='button';b.style.setProperty('--swatch',hex)
+  const colorName=['외곽','볼트 홀','중심선','치수','숨은선','보조선','해치','주석'][palette.indexOf(hex)]||'현재 색상';
+  b.setAttribute('aria-label',colorName+' '+hex);b.type='button';b.style.setProperty('--swatch',hex)
  }
 }
 function removeLayer(l){
@@ -266,24 +289,32 @@ function renderSheet(p,popup){
  }else button(row(popup==='입력'?'치수 미리보기':popup),'닫기',()=>panel(''));
  if(popup==='속성')renderProperties(p);
  if(popup==='레이어'){
- button(p,'레이어 추가',addLayer,false,'＋ 레이어 추가').className='add';
+ button(p,'레이어 추가',()=>addLayer(),false,'＋ 레이어 추가').className='add';
+ const counts=new Map();
+ for(const t of items)counts.set(t.layer,(counts.get(t.layer)||0)+1);
  for(const l of layers){
  const d=row('');d.className='layer';d.replaceChildren();
  const dot=document.createElement('i');dot.style.background=l.color;d.append(dot);
  const name=button(d,l.name,()=>{active=l.id;ui()},active===l.id,'','');
  name.classList.add('name');name.textContent=(l.id===active?'✓ ':'')+l.name;
+ const count=counts.get(l.id)||0;
+ const meta=document.createElement('small');meta.textContent=count+'개'+({center:' · 중심선',hidden:' · 숨은선'}[l.lineType]||'');
+ name.append(meta);name.setAttribute('aria-label',l.name+' '+meta.textContent);
  button(d,l.name+' 보기',()=>toggle(l,'show'),l.show,'','보기');
  button(d,l.name+' 잠금',()=>toggle(l,'lock'),l.lock,'','잠금');
+ icons.pencil='M4 16L16 4L20 8L8 20L3 21ZM13 7L17 11';
+ button(d,l.name+' 레이어 편집',()=>addLayer(l),false,'','pencil');
  const del=button(d,l.name+' 삭제',()=>removeLayer(l),false,'','삭제');
  del.className='remove';del.disabled=layers.length===1;if(del.disabled)del.setAttribute('aria-label','마지막 레이어는 삭제할 수 없습니다')
  }}
  if(popup==='스냅'){
- if(tablet)button(row('격자 표시'),'격자 표시',()=>{grid=!grid;ui()},grid,grid?'ON':'OFF');
+ const sw=button(row('격자 표시'),'격자 표시',toggleGrid,grid,grid?'켜짐':'꺼짐');
+ sw.removeAttribute('aria-pressed');sw.setAttribute('role','switch');sw.setAttribute('aria-checked',grid);
  row('그리드 간격 (mm)');
  const chips=row('');chips.replaceChildren();chips.className='chips';
  for(const n of [1,5,10,25,50])button(chips,n+' mm',()=>{stepMm=n;point=snap=null;ui()},stepMm===n,String(n))
  }
- if(popup==='스냅')for(const type in colors){
+ if(popup==='스냅'&&!is3())for(const type in colors){
  const d=row(snapLabel[type]);d.firstChild.style.color=colors[type];
  button(d,snapLabel[type],()=>{enabled.has(type)?enabled.delete(type):enabled.add(type);snap=null;ui()},enabled.has(type),enabled.has(type)?'켜짐':'꺼짐')}
  if(popup==='파일'){
@@ -359,6 +390,11 @@ document.onkeydown=e=>{
  if(!is3()&&!popup&&!e.altKey&&!e.shiftKey){
   const key=e.key.toLowerCase(),cmd=e.ctrlKey||e.metaKey;
   if(cmd&&key==='a'){e.preventDefault();if(!e.repeat)selectAll();return}
+  if(!cmd&&['j','x'].includes(key)){
+   e.preventDefault();if(e.repeat)return;
+   if(inspector!=='속성'&&(example||selected===0&&!allSelected))panel('속성');
+   document.querySelector('[aria-keyshortcuts="'+key.toUpperCase()+'"]')?.click();return
+  }
   if(!cmd&&['e','k'].includes(key)){if(!e.repeat)choose('Edit',key==='e'?'연장':'모따기');return}
  }
  if(e.ctrlKey&&e.key===','&&!e.altKey&&!e.shiftKey){e.preventDefault();if(!e.repeat)openPrefs();return}
@@ -414,6 +450,9 @@ function dim(a,b,offset,label){
  line([0,offset],[len,offset],col);
  const w=label.length*8+10;c.fillStyle='#0f141b';c.fillRect((len-w)/2,offset-10,w,20);text(label,len/2,offset,col,13);c.restore()
 }
+function dashFor(i){
+ return {center:[12,4,2,4],hidden:[6,4]}[layer(i).lineType]||[]
+}
 function sample(group,m){
  c.save();c.translate(ox,oy);c.scale(s,-s);
  if(group===0){
@@ -424,10 +463,10 @@ function sample(group,m){
  }
  for(const [p,i,w] of [[outer,0,2],[slot,0,2],[ring,1,1.4],[bore,1,2]]){
  if(i!==group)continue;
- c.strokeStyle=color(i);c.lineWidth=(chosen(i)?3:w)/s;c.stroke(p)}
+ c.setLineDash(dashFor(i).map(n=>n/s));c.strokeStyle=color(i);c.lineWidth=(chosen(i)?3:w)/s;c.stroke(p)}
  c.restore();
  if(group===2){
- const center=(a,b)=>line(screen(...a),screen(...b),color(2),1,[12,4,2,4]);
+ const center=(a,b)=>line(screen(...a),screen(...b),color(2),1,dashFor(2));
  center([-90,0],[90,0]);center([0,-52],[0,52]);
  for(const [x,y] of holes){center([x-15,y],[x+15,y]);center([x,y-15],[x,y+15])}}
  if(group===3){
@@ -620,16 +659,46 @@ function drawing(){
  c.fillStyle='#0b131d';c.fillRect(tx-48,ty-11,96,22);text(snapLabel[snap.type],tx,ty,col)}
  }
 }
+function toggleGrid(){
+ prefs.showGrid=grid=!grid;persistPrefs();ui();
+ document.querySelector('[aria-label="'+(popup==='스냅'?'격자 표시':'격자')+'"]')?.focus()
+}
+function markView(){
+ for(const b of $('views').children){
+  const on=b.dataset.view===preset;b.classList.toggle('active',on);b.setAttribute('aria-pressed',on)
+ }
+}
+function included(i){return layer(i).show&&layer(i).extrudable&&!items[i].construction}
+let solidKey='',solidValid=false;
+function solidInfo(){
+ const key=[...items[0].m,...items[1].m,h,included(0),included(1)].join(',');
+ if(key===solidKey)return solidValid;
+ solidKey=key;
+ // 브래킷 예제의 원호는 원당 64변인 다각형으로 근사한다.
+ const m=matrix(0),n=matrix(1),det=t=>Math.abs(t.a*t.d-t.b*t.c);
+ const area=(160*90-4*72-48*22-121*32*Math.sin(tau/64))*det(m)
+  -(included(1)?4*49*32*Math.sin(tau/64)*det(n):0);
+ const box=boundsOf([0]),vol=area*h;
+ const unit=vol>=1000?' cm³':' mm³',v=vol>=1000?vol/1000:vol;
+ const fmt=x=>Number(x.toFixed(2)).toLocaleString('ko-KR');
+ const info=$('solidInfo');
+ const html=!included(0)||area<=0?'돌출할 단면이 없습니다':
+  '<b>'+[box.width,box.height,h].map(fmt).join(' × ')+' mm</b><span>체적 '+fmt(v)+unit+' · 삼각형 '+(included(1)?1336:296)+'개</span>';
+ if(info.innerHTML!==html)info.innerHTML=html;
+ solidValid=included(0)&&area>0;return solidValid
+}
 function model(){
+ const valid=solidInfo();
  const a=Math.cos(yaw)*s,b=Math.sin(yaw)*s,q=Math.sin(pitch),z=Math.cos(pitch)*s;
  const transformed=(path,i)=>{const p=new Path2D();p.addPath(path,matrix(i));return p};
  const outline=transformed(outer,0),channel=transformed(slot,0),holes3=transformed(bore,1);
- const face=compound(outline,channel,...(layer(1).show?[holes3]:[]));
+ const face=compound(outline,channel,...(included(1)?[holes3]:[]));
  c.save();c.translate(ox,oy+h*z/2);
  if(grid){
  const p=(x,y)=>[a*x-b*y,(-b*x-a*y)*q];
  for(let i=-400;i<=400;i+=stepMm){
  line(p(i,-400),p(i,400),i?'#1c2a37':'#376552');line(p(-400,i),p(400,i),i?'#1c2a37':'#734449')}}
+ if(!valid){c.restore();return}
  c.save();c.transform(a,-b*q,-b,-a*q,0,0);
  if(layer(0).show){
  // 동일 단면의 수직 투영을 쌓아 관통부 안쪽까지 표시한다.
@@ -643,10 +712,15 @@ function model(){
  const top=c.createLinearGradient(-80,45,80,-45);top.addColorStop(0,'#c2e4fa');top.addColorStop(1,'#6191b7');c.fillStyle=layer(0).lock?'#687482':top;c.fill(face,'evenodd');
  c.strokeStyle=color(0);c.lineWidth=1.4/s;c.stroke(outline);c.stroke(channel)
  }else c.translate(b*z*h/(q*s*s),a*z*h/(q*s*s));
- if(layer(1).show){c.strokeStyle=layer(1).lock?'#667381':'#163a57';c.lineWidth=1.5/s;c.stroke(holes3);c.stroke(transformed(ring,1))}
+ if(included(1)){c.strokeStyle=layer(1).lock?'#667381':'#163a57';c.lineWidth=1.5/s;c.stroke(holes3);c.stroke(transformed(ring,1))}
  c.restore();c.restore()
 }
 function fitScale(){
+ if(is3()){
+  const box=boundsOf([0]),u=Math.abs(Math.cos(yaw)),v=Math.abs(Math.sin(yaw));
+  const w=box.width*u+box.height*v,d=(box.width*v+box.height*u)*Math.sin(pitch)+h*Math.cos(pitch);
+  return Math.max(.1,Math.min((W-48)/w,(H-(H<350&&W>=510?138:204))/d)*.9)
+ }
  const small=H<340&&!narrow();
  return Math.max(.1,Math.min((W-(narrow()?78:150))/190,(H-(small?87:142))/(is3()?175:105)))
 }
@@ -656,7 +730,10 @@ function paint(){
  s=zoom*fitScale();
  s=Math.max(.1,s);ox=W/2+dx-(narrow()&&!expanded?7:0);oy=H/2+dy-(small?0:12);
  c.clearRect(0,0,W,H);
- if(is3())model();else drawing();
+ if(is3()){
+  $('view').classList.toggle('short3',H<350);
+  oy=H/2+dy-(H<350&&W>=510?0:30);ox=W/2+dx;model()
+ }else drawing();
  if(areaMode){drawArea();return}
  const [x,y]=point||[ox,oy];
  if(!is3()){
@@ -668,7 +745,7 @@ function paint(){
    $('hudSnap').style.setProperty('--dot',colors[snap.type]);
    $('hudSnap').textContent=snapLabel[snap.type]
   }
-  const n=allSelected?selection().length:Number(selected>=0),count=n?n+'개 선택':'';
+  const n=example?(example.type==='parts'?(example.closed?4:3):1):allSelected?selection().length:Number(selected>=0),count=n?n+'개 선택':'';
   if($('hudCount').textContent!==count){
    $('hudCount').hidden=!count;
    $('hudCount').textContent=count;
@@ -746,7 +823,7 @@ canvas.onpointermove=e=>{
  if(areaMode&&!navigating){
   areaMode.end=world([x,y]);paint();return
  }
- if(is3()){yaw+=u*.012;pitch=Math.max(.2,Math.min(1.52,pitch+v*.01));paint()}
+ if(is3()){preset=null;markView();yaw+=u*.012;pitch=Math.max(Math.PI/36,Math.min(85*Math.PI/180,pitch+v*.01));paint()}
  else if(navigating){dx+=u;dy+=v;point=snap=null;paint()}
  else if(!instructions()&&tool!=='선택'&&e.pointerType!=='pen'){dx+=u;dy+=v}
  }
@@ -779,7 +856,7 @@ canvas.onpointerup=e=>{
  }
  if(!moved){
   const i=tool==='선택'?hit(p):snap?.i;
-  if(i>=0){allSelected=false;selected=i;choose('Edit')}
+  if(i>=0){example=null;allSelected=false;selected=i;choose('Edit')}
  }
 };
 canvas.onpointercancel=e=>{pointers.delete(e.pointerId);if(areaMode&&!areaMode.done)areaMode.end=null;drag=ghost=point=snap=null;paint()};
@@ -919,6 +996,7 @@ function showSection(index){
   line('p','컬러는 흰 종이에 맞춰 색을 보정하고, 흑백은 모든 선과 문자를 한 색으로 인쇄합니다.');
   break;
  case 0:
+  toggle('showGrid','격자 표시','2D와 3D에 함께 적용됩니다. 스냅은 유지됩니다.');
   line('p','그리드·스냅·돌출은 새 도면부터 적용됩니다.');
   choices('gridStepMm','기본 그리드 간격 (mm)');
   choices('snaps','기본 스냅 프리셋 · 복수 선택',snapNames);
@@ -940,7 +1018,7 @@ function showSection(index){
   const guide=line('p','');guide.setAttribute('role','status');
   open.onclick=()=>guide.textContent='웹 시안 · Android에서 앱 정보 → 기본으로 열기를 확인하세요. 파일을 열 때 dodoCAD → 항상 항목이 보이면 선택하세요.';break}
  case 4:
-  line('p','dodoCAD V9 시안');
+  line('p','dodoCAD V10 시안');
   line('p','열기 · DWG (R12~R2018+), DXF, dodoCAD JSON');
   line('p','저장 · dodoCAD JSON　내보내기 · DXF, PDF, STL');
   line('button','설정 초기화').onclick=()=>{
@@ -957,7 +1035,7 @@ $('resetPrefs').onclose=()=>{
 $('cancelPrefs').onclick=$('closePrefs').onclick=()=>settings.close();
 
 $('savePrefs').onclick=()=>{
- prefs=draft;penOnly=prefs.penOnly;
+ prefs=draft;grid=prefs.showGrid;penOnly=prefs.penOnly;
  const saved=persistPrefs();
  settings.close();ui();
  $('help').textContent=saved?'설정을 적용했습니다. Ctrl+, 로 다시 열기':'저장소 사용 불가 · 이번 세션에만 적용했습니다.';
@@ -1154,10 +1232,11 @@ function numeric(host,name,title,value){
 function renderProperties(host){
  const ids=selection(),n=ids.length,i=ids[0],t=items[i],box=document.createElement('form');
  box.className='properties';host.append(box);
+ if(example){renderExample(box);return}
  if(!n){
   box.innerHTML='<h3>선택한 객체가 없습니다</h3><small>그리기 → 선택에서 도면의 외곽이나 볼트 홀을 탭하세요.</small>';
   const all=button(box,'전체 선택 (Ctrl+A)',selectAll,false,'전체 선택 (Ctrl+A)','');
-  all.type='button';all.className='primary';
+  all.type='button';all.className='primary';examples(box);
   if(!items.some((_,j)=>layer(j).show&&!layer(j).lock)){
    all.disabled=true;box.querySelector('small').textContent='선택할 수 있는 객체가 없습니다.'
   }
@@ -1217,13 +1296,15 @@ function renderProperties(host){
  }
  const apply=document.createElement('button');apply.className='primary';apply.textContent='적용';apply.disabled=true;
  if(fields.length)box.append(apply);
+ shapeButtons(box,false,i===0&&n===1);
  const array=button(box,'배열 복사',()=>openArray(n,bounds),false,'배열 복사…','복사');
  const clear=button(box,'선택 해제',()=>{resetEdit();ui()},false,'선택 해제');
- array.type=clear.type='button';array.className='outline';
+ array.type=clear.type='button';array.className='outline';examples(box);
  box.oninput=()=>{
   const dirty=fields.some(f=>f.type==='number'?+f.value!==+f.defaultValue:f.value!==f.defaultValue);
   const bad=fields.some(f=>!f.value.trim()||f.type==='number'&&(!Number.isFinite(+f.value)||f.name!=='angle'&&+f.value<=0));
   error.textContent=bad?'내용과 숫자를 확인하세요. 길이와 크기는 0보다 커야 합니다.':'';
+  for(const b of box.querySelectorAll('.examples button,[aria-keyshortcuts=X]'))b.disabled=dirty||(b.hasAttribute('aria-keyshortcuts')&&!(i===0&&n===1));
   apply.disabled=!dirty||bad;array.disabled=list.disabled=check.disabled=dirty
  };
  box.onsubmit=e=>{
@@ -1271,4 +1352,76 @@ function openArray(n,{cx,cy}){
  form.oninput=update;$('arrayCancel').onclick=()=>modal.close();
  form.onsubmit=e=>{e.preventDefault();const count=update();if(!$('arrayError').textContent){modal.close();notifyPdf(count+'개 추가 예정 · 배열 미리보기 완료')}};
  mode(false);modal.style.width=Math.min(frame.clientWidth,480)+'px';modal.showModal()
+}
+
+// 속성 연습은 원본 브래킷과 분리해 모서리 도구를 언제든 다시 시험할 수 있다.
+function examples(box){
+ const group=document.createElement('section');group.className='examples';
+ group.innerHTML='<small>속성 연습 · 원본 유지</small>';
+ box.append(group);
+ for(const [type,label,icon] of [['parts','선·호','선'],['arc','원호','호'],['poly','폴리선','폴리선']]){
+  const b=button(group,label+' 예제',()=>{
+   if(isCorner())choose('Draw','선택');
+   inspector='속성';resetEdit();example={type,closed:true,r:28,start:25,sweep:210};ui()
+  },example?.type===type,label,icon);
+  b.type='button'
+ }
+}
+function shapeButtons(box,join,explode){
+ const group=document.createElement('div');group.className='shapeActions';box.append(group);
+ for(const [key,label,on] of [['J','폴리선 결합',join],['X','분해',explode]]){
+  const b=button(group,label,()=>{
+   save();
+   if(!example){example={rect:true,closed:true};selected=-1}
+   example.type=key==='J'?'poly':'parts';
+   inspector='속성';ui();
+   document.querySelector('.shapeActions button:enabled')?.focus({preventScroll:true})
+  },false,label+'<kbd>'+key+'</kbd>','');
+  b.disabled=!on;b.type='button';b.setAttribute('aria-keyshortcuts',key)
+ }
+}
+function renderExample(box){
+ const ex=example,arc=ex.type==='arc',parts=ex.type==='parts',count=parts?(ex.closed?4:3):1;
+ const label=arc?'원호':parts?count+'개 선택 · 직선 '+(ex.rect?count:2)+(ex.rect?'':' · 호 '+(count-2)):'폴리선 · 정점 4개';
+ box.innerHTML='<h3 role="status">'+label+'</h3><svg class="detailView" viewBox="0 0 240 106" role="img" aria-label="'+label+'"></svg>';
+ const svg=box.querySelector('svg');
+ const dot=([x,y])=>'<circle cx="'+x+'" cy="'+y+'" r="3.5" fill="#0f141b" stroke="#71ceff" stroke-width="2"/>';
+ if(arc){
+  const pair=document.createElement('div');pair.className='pair';box.append(pair);
+  const fields=[numeric(pair,'radiusMm','반지름 (mm)',ex.r),numeric(pair,'startDeg','시작각 (°)',ex.start),numeric(pair,'sweepDeg','회전각 (°)',ex.sweep)];
+  const error=document.createElement('small');error.setAttribute('role','alert');box.append(error);
+  const apply=document.createElement('button');apply.textContent='적용';apply.className='primary';box.append(apply);
+  const read=()=>fields.map(f=>f.valueAsNumber);
+  box.oninput=()=>{
+   const [r,a,w]=read();
+   const bad=!(r>0)||!Number.isFinite(a)||!(Math.abs(w)>0&&Math.abs(w)<360);
+   const dirty=fields.some(f=>f.value!==f.defaultValue);
+   apply.disabled=bad||!dirty;
+   for(const b of box.querySelectorAll('.examples button,.outline'))b.disabled=dirty;
+   error.textContent=bad?'반지름은 양수, 회전각은 0°를 제외한 −360° 초과 360° 미만입니다.':'중심 고정 · 음수는 시계 방향';
+   if(bad)return;
+   const xy=deg=>[120+Math.min(45,r*1.45)*Math.cos(deg*Math.PI/180),53-Math.min(45,r*1.45)*Math.sin(deg*Math.PI/180)];
+   const start=xy(a%360),end=xy(a%360+w),radius=Math.min(45,r*1.45);
+   svg.innerHTML='<path d="M'+start+' L120 53 L'+end+'" stroke="#648297" stroke-dasharray="4 3"/><path d="M'+start+' A'+radius+' '+radius+' 0 '+Number(Math.abs(w)>180)+' '+Number(w<0)+' '+end+'" stroke="#50e4cf" stroke-width="3"/>'+dot(start)+dot(end)+dot([120,53])
+  };
+  box.onsubmit=e=>{
+   e.preventDefault();if(apply.disabled)return;
+   save();const [r,a,w]=read();Object.assign(ex,{r,start:((a%360+Math.min(w,0))%360+360)%360,sweep:Math.abs(w)});ui();notifyPdf('원호 적용 · 반시계 기준으로 표시')
+  };
+  box.oninput()
+ }else{
+  const pts=[[58,25],[182,25],[182,81],[58,81]];
+  const segments=['L182 25',ex.rect?'L182 81':'A28 28 0 0 1 182 81','L58 81',ex.rect?'L58 25':'A28 28 0 0 1 58 25'].slice(0,ex.closed?4:3);
+  svg.innerHTML=parts?segments.map((d,i)=>'<path d="M'+pts[i]+d+'" stroke="'+['#71ceff','#fff28c','#c19aff','#50e4cf'][i]+'" stroke-width="3"/>').join('')+pts.map(dot).join(''):
+   '<path d="M'+pts[0]+segments.join(' ')+(ex.closed?'Z':'')+'" stroke="#50e4cf" stroke-width="3" fill="'+(ex.closed?'#164042':'none')+'"/>'+dot(pts[0])+(ex.closed?'':dot(pts[3]));
+  if(!parts){
+   box.insertAdjacentHTML('beforeend','<label class="switch"><input type="checkbox" role="switch" '+(ex.closed?'checked':'')+'>닫힌 윤곽</label>');
+   box.querySelector('input').onchange=e=>{save();ex.closed=e.target.checked;ui();document.querySelector('.properties input')?.focus()}
+  }
+ }
+ shapeButtons(box,parts,ex.type==='poly');
+ const array=button(box,'배열 복사',()=>openArray(count,{cx:0,cy:0}),false,'배열 복사…','복사');
+ array.type='button';array.className='outline';
+ examples(box);
+ const back=button(box,'연습 종료',()=>{example=null;ui()},false,'연습 종료','');back.type='button'
 }

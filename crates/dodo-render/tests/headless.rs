@@ -398,3 +398,35 @@ fn partially_visible_text_is_not_dropped() {
     }
     assert!(ink > 200, "글자가 보인다: {ink}");
 }
+
+/// 수평선이 화면에 들어오는 5° 시점에서도 바닥 격자가 보이고, 숨기면 바닥만 사라진다.
+#[test]
+fn floor_grid_is_visible_from_every_preset() {
+    let (mut t, p) = (target(false), Preview::default());
+    for (preset, name) in dodo_core::ViewPreset::ALL {
+        let camera = p.camera_3d().facing(preset.angles());
+        let mut shot = |show_grid| {
+            let scene = dodo_render::Scene3D {
+                mesh: &p.mesh,
+                mesh_revision: 1,
+                camera,
+                grid_step_mm: 10.0,
+                show_grid,
+                density: 1.0,
+            };
+            t.render(&Frame::Solid(scene), 800, 500).unwrap()
+        };
+        let (on, off) = (shot(true), shot(false));
+        let differs = |x, y| on.pixel(x, y) != off.pixel(x, y);
+        let count = |rows: std::ops::Range<u32>| {
+            rows.flat_map(|y| (0..800).map(move |x| (x, y))).filter(|&(x, y)| differs(x, y)).count()
+        };
+        assert!(count(0..500) > 2_000, "{name}: 바닥 {}", count(0..500));
+        assert!(coverage(&off) > 0.02, "{name}: 메시는 그대로 그린다");
+        if name == "front" || name == "right" {
+            // 수평선은 중심에서 tan(5°)/tan(20°)만큼 위에 있다.
+            let horizon = 250.0 * (1.0 - 5f64.to_radians().tan() / 20f64.to_radians().tan());
+            assert_eq!(count(0..horizon as u32 - 2), 0, "{name}: 수평선 위는 비어 있다");
+        }
+    }
+}

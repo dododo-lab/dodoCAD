@@ -1,7 +1,7 @@
 //! HUD의 `selectionSummary`. 속성 인스펙터가 문서를 읽지 않고도 선택을 설명하게 한다.
 
 use super::Session;
-use dodo_core::edit::bounds_of;
+use dodo_core::edit::{bounds_of, plan_explode, plan_join};
 use dodo_core::geom::{norm_angle, path_area};
 use dodo_core::{DimensionKind, Document, Entity, EntityId, Geometry, Seg};
 use serde_json::{Value, json};
@@ -53,6 +53,20 @@ fn summarize(doc: &Document, selection: &[EntityId]) -> Value {
     let b = bounds_of(doc, selection);
     let layer = Some(first.layer).filter(|l| entities.iter().all(|e| e.layer == *l));
     let construction = Some(first.construction).filter(|c| entities.iter().all(|e| e.construction == *c));
+    // 실제 계획에서 고립된 객체를 제외한 첫 성분의 최소 ID를 읽는다.
+    let join = plan_join(doc, selection).ok();
+    let join_count = join.as_ref().map(|groups| groups.iter().map(|g| g.sources.len()).sum::<usize>());
+    let explode_count = plan_explode(doc, selection).ok().map(|groups| groups.len());
+    let join_base = join.as_ref().and_then(|groups| {
+        if layer.is_some() && construction.is_some() {
+            return None;
+        }
+        let base = doc.entity(*groups.first()?.sources.first()?)?;
+        Some(json!({
+            "layerName": doc.layer(base.layer)?.name,
+            "construction": base.construction,
+        }))
+    });
     json!({
         "count": entities.len(),
         "counts": counts,
@@ -62,6 +76,12 @@ fn summarize(doc: &Document, selection: &[EntityId]) -> Value {
         },
         "layerId": layer,
         "construction": construction,
+        // 실행할 때와 같은 계획으로 판정한다.
+        "canJoin": join.is_some(),
+        "joinBase": join_base,
+        "joinCount": join_count,
+        "canExplode": explode_count.is_some(),
+        "explodeCount": explode_count,
         "entity": (entities.len() == 1).then(|| details(first)),
     })
 }
@@ -81,14 +101,18 @@ fn details(e: &Entity) -> Value {
         Geometry::Rectangle { width, height, rotation, .. } => json!({
             "widthMm": width, "heightMm": height, "rotationDeg": rotation.to_degrees(), "areaMm2": width * height,
         }),
-        Geometry::Arc { radius, sweep, .. } => {
-            json!({"radiusMm": radius, "sweepDeg": sweep.to_degrees(), "arcLengthMm": radius * sweep})
-        }
+        Geometry::Arc { radius, start, sweep, .. } => json!({
+            "radiusMm": radius,
+            "startDeg": norm_angle(*start).to_degrees(),
+            "sweepDeg": sweep.to_degrees(),
+            "arcLengthMm": radius * sweep,
+        }),
         Geometry::Polyline { vertices, closed } => {
             let segs = g.segments();
             json!({
                 "vertexCount": vertices.len(),
                 "closed": closed,
+                "canClose": g.can_close(),
                 "lengthMm": segs.iter().map(Seg::length).sum::<f64>(),
                 "areaMm2": closed.then(|| path_area(&segs).abs()),
             })

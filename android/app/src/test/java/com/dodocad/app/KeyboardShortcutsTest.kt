@@ -15,6 +15,7 @@ import com.dodocad.app.ui.input.CadShortcut
 import com.dodocad.app.ui.layout.WindowLayout
 import com.dodocad.app.viewmodel.CadPanel
 import com.dodocad.app.viewmodel.CadUiState
+import com.dodocad.app.viewmodel.LayerDialog
 import com.dodocad.app.viewmodel.PropertyField
 import com.dodocad.app.viewmodel.ToolTab
 import org.junit.Assert.assertEquals
@@ -30,6 +31,8 @@ class KeyboardShortcutsTest {
         KeyEvent.KEYCODE_DEL to CadShortcut.Delete,
         KeyEvent.KEYCODE_F to CadShortcut.Fit,
         KeyEvent.KEYCODE_G to CadShortcut.ToggleGridSnap,
+        KeyEvent.KEYCODE_J to CadShortcut.Join,
+        KeyEvent.KEYCODE_X to CadShortcut.Explode,
         KeyEvent.KEYCODE_2 to CadShortcut.Solid(false),
         KeyEvent.KEYCODE_3 to CadShortcut.Solid(true),
         KeyEvent.KEYCODE_L to CadShortcut.Tool(ToolTab.Draw, CadTool.Line),
@@ -189,19 +192,57 @@ class KeyboardShortcutsTest {
         assertFalse(allowed(CadShortcut.ToggleGridSnap, solid))
     }
 
+    private val joinable = SelectionSummary(
+        2, mapOf(EntityKind.Line to 1, EntityKind.Rectangle to 1), SelectionBounds(0.0, 0.0, 5.0, 5.0, 5.0, 5.0), 1, false, null,
+        canJoin = true, canExplode = true,
+    )
+
+    /** J와 X는 버튼과 같은 조건에서만 실행하고, 잘라내기 같은 조합은 가로채지 않는다. */
+    @Test
+    fun joinAndExplodeFollowTheSummary() {
+        for ((key, shortcut) in listOf(KeyEvent.KEYCODE_J to CadShortcut.Join, KeyEvent.KEYCODE_X to CadShortcut.Explode)) {
+            for (keypadOpen in listOf(false, true)) {
+                assertEquals(shortcut, resolve(key, keypadOpen = keypadOpen))
+                assertNull(resolve(key, command = true, keypadOpen = keypadOpen))
+                assertNull(resolve(key, command = true, shift = true, keypadOpen = keypadOpen))
+            }
+            val ready = CadUiState(hud = HudState(selectionSummary = joinable))
+            assertTrue(allowed(shortcut, ready))
+            val line = EntityDetails.Line(7, 5.0, 0.0)
+            val draft = ready.copy(hud = HudState(selectionSummary = joinable.copy(entity = line)))
+            assertTrue(allowed(shortcut, draft))
+            for (blocked in listOf(
+                CadUiState(),
+                CadUiState(hud = HudState(selectionSummary = joinable.copy(canJoin = false, canExplode = false))),
+                ready.copy(hud = ready.hud.copy(solid = true)),
+                ready.copy(hud = ready.hud.copy(tool = CadTool.PdfArea)),
+                ready.copy(acting = true),
+                ready.copy(typing = true),
+                draft.editProperty(PropertyField.Length, "9"),
+            )) {
+                assertFalse("$blocked", allowed(shortcut, blocked))
+            }
+        }
+        val onlyJoin = CadUiState(hud = HudState(selectionSummary = joinable.copy(canExplode = false)))
+        assertTrue(allowed(CadShortcut.Join, onlyJoin) && !allowed(CadShortcut.Explode, onlyJoin))
+    }
+
     private val modals = mapOf<String, (CadUiState) -> CadUiState>(
         "설정" to { it.copy(settingsOpen = true) },
         "도면 파기" to { it.copy(confirmingDiscard = true) },
         "초안 파기" to { it.copy(confirmingDraft = true) },
         "배열" to { it.copy(arrayOpen = true) },
         "문자" to { it.copy(hud = it.hud.copy(textPrompt = CadTextPrompt(0.0, 0.0, 5.0))) },
+        "레이어 추가" to { it.copy(layerDialog = LayerDialog.Add) },
+        "레이어 편집" to { it.copy(layerDialog = LayerDialog.Edit(1)) },
+        "레이어 삭제" to { it.copy(layerDialog = LayerDialog.Delete(1)) },
         "경고 상세" to { it.copy(details = listOf("경고")) },
     )
 
     /** 대화상자가 하나라도 열려 있으면, 없을 때 실행되던 모든 명령을 막는다. */
     @Test
     fun everyModalBlocksEveryShortcut() {
-        val plan = HudState(canUndo = true, canRedo = true, selection = listOf(1))
+        val plan = HudState(canUndo = true, canRedo = true, selection = listOf(1), selectionSummary = joinable)
         val all = plain.values + CadShortcut.Undo + CadShortcut.Redo + CadShortcut.SelectAll + CadShortcut.Settings +
             CadShortcut.Keypad('1')
         val states = listOf(

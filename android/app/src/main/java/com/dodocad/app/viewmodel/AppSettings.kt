@@ -26,6 +26,8 @@ data class AppSettings(
     val pdfOrientation: PdfOrientation = PdfOrientation.Auto,
     val pdfShowFrame: Boolean = true,
     val pdfColorMode: PdfColorMode = PdfColorMode.Color,
+    /** 2D와 3D의 격자 표시. 열려 있는 도면에도 바로 적용한다. */
+    val showGrid: Boolean = true,
 ) {
     /** 스냅 하나를 켜거나 끈다. 직교와 극좌표는 마지막에 켠 것만 남는다. */
     fun withSnap(kind: SnapKind, enabled: Boolean): AppSettings {
@@ -85,6 +87,7 @@ class AppSettingsStore(private val preferences: SharedPreferences) {
             pdfShowFrame = flag(KEY_PDF_SHOW_FRAME, default.pdfShowFrame),
             pdfColorMode =
                 PdfColorMode.entries.firstOrNull { it.id == stored[KEY_PDF_COLOR_MODE] } ?: default.pdfColorMode,
+            showGrid = flag(KEY_SHOW_GRID, default.showGrid),
         )
     }
 
@@ -104,6 +107,7 @@ class AppSettingsStore(private val preferences: SharedPreferences) {
         .putString(KEY_PDF_ORIENTATION, settings.pdfOrientation.id)
         .putBoolean(KEY_PDF_SHOW_FRAME, settings.pdfShowFrame)
         .putString(KEY_PDF_COLOR_MODE, settings.pdfColorMode.id)
+        .putBoolean(KEY_SHOW_GRID, settings.showGrid)
         .commit()
 
     companion object {
@@ -122,5 +126,6 @@ class AppSettingsStore(private val preferences: SharedPreferences) {
         const val KEY_PDF_ORIENTATION = "pdfOrientation"
         const val KEY_PDF_SHOW_FRAME = "pdfShowFrame"
         const val KEY_PDF_COLOR_MODE = "pdfColorMode"
+        const val KEY_SHOW_GRID = "showGrid"
     }
 }

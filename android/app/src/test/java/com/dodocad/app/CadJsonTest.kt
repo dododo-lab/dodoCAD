@@ -7,14 +7,19 @@ import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.CadTouchEvent
 import com.dodocad.app.bridge.EntityDetails
 import com.dodocad.app.bridge.EntityKind
+import com.dodocad.app.bridge.JoinBase
 import com.dodocad.app.bridge.LayerInfo
+import com.dodocad.app.bridge.LayerLineType
 import com.dodocad.app.bridge.LayerState
 import com.dodocad.app.bridge.PdfDraftSize
 import com.dodocad.app.bridge.PdfRegion
 import com.dodocad.app.bridge.SelectionBounds
 import com.dodocad.app.bridge.SnapKind
+import com.dodocad.app.bridge.SolidSummary
+import com.dodocad.app.bridge.ViewPreset
 import com.dodocad.app.ui.components.guide
 import com.dodocad.app.ui.components.guideValue
+import com.dodocad.app.ui.components.volumeText
 import com.dodocad.app.ui.components.zoomText
 import com.dodocad.app.viewmodel.ToolTab
 import org.json.JSONObject
@@ -51,6 +56,94 @@ class CadJsonTest {
         assertEquals(0.0, hud.zoomPxPerMm, 0.0)
         assertEquals(0, hud.entityCount)
         assertNull(hud.selectionSummary)
+        assertTrue(hud.showGrid)
+        assertNull(hud.solidSummary)
+    }
+
+    @Test
+    fun presetAndJoinBaseAreOptionalAndStrict() {
+        fun read(preset: String, base: String) = hud(
+            "select",
+            """"selection":[1,2],"dimension":null,"viewPreset":"$preset","selectionSummary":{
+            "count":2,"counts":{"line":2},"bounds":{"minX":0,"minY":0,"maxX":1,"maxY":1,"widthMm":1,"heightMm":1},
+            "entity":null,"canJoin":true,"joinBase":$base,"joinCount":2,"explodeCount":3}""",
+        )
+        val valid = read("front", """{"layerName":"외곽","construction":false}""")
+        assertEquals(ViewPreset.Front, valid.viewPreset)
+        assertEquals(JoinBase("외곽", false), valid.selectionSummary!!.joinBase)
+        val bad = read("unknown", """{"layerName":"외곽","construction":"false"}""")
+        assertNull(bad.viewPreset)
+        assertNull(bad.selectionSummary!!.joinBase)
+        assertTrue(bad.selectionSummary.canJoin)
+        assertEquals(2, bad.selectionSummary.joinCount)
+        assertNull(bad.selectionSummary.explodeCount)
+    }
+
+    @Test
+    fun parsesGridVisibilityAndSolidSummary() {
+        fun read(extra: String) = hud("orbit", """"selection":[],"dimension":null,$extra""")
+        val solid = """{"widthMm":10,"depthMm":20,"heightMm":5,"volumeMm3":1000,"triangleCount":12}"""
+        val hud = read(""""showGrid":false,"solidSummary":$solid""")
+        assertFalse(hud.showGrid)
+        assertEquals(SolidSummary(10.0, 20.0, 5.0, 1000.0, 12), hud.solidSummary)
+        assertNull(read(""""showGrid":true,"solidSummary":null""").solidSummary)
+        for (bad in listOf("3", "{}", "[]", "\"x\"", solid.replace("12", "-1"), solid.replace("1000", "\"1000\""))) {
+            val broken = read(""""showGrid":$bad,"solidSummary":$bad""")
+            assertTrue(bad, broken.showGrid && broken.solidSummary == null)
+            assertEquals(CadTool.Orbit, broken.tool)
+        }
+    }
+
+    /** 체적은 1,000 mm³부터 cm³로 적고, 작은 양수를 0으로 보이지 않는다. */
+    @Test
+    fun volumeChoosesItsUnit() {
+        fun text(volume: Double) = SolidSummary(1.0, 1.0, 1.0, volume, 12).volumeText()
+        assertEquals("999.5 mm³", text(999.5))
+        assertEquals("1 cm³", text(1_000.0))
+        assertEquals("234.57 cm³", text(234_567.0))
+        assertEquals("<0.01 mm³", text(0.001))
+    }
+
+    @Test
+    fun parsesLayerAttributes() {
+        fun layer(extra: String) = CadJson.layers(
+            """{"version":1,"ok":true,"revision":1,"data":{"activeId":2,"layers":[{"id":2,"name":"가공선",
+            "color":"#71CEFF","visible":true,"locked":false$extra}]},"warnings":[],"error":null}""",
+        )!!.layers.single()
+        val full = layer(""","lineType":"hidden","extrudable":false,"entityCount":17""")
+        assertEquals(
+            LayerInfo(2, "가공선", 0xFF71CEFF, true, false, LayerLineType.Hidden, false, 17, editable = true),
+            full,
+        )
+        // 구 응답은 기본값으로 보이되, 모르는 속성을 덮어쓰지 않게 편집을 막는다.
+        for (old in listOf("", ""","lineType":"dashed","extrudable":true""", ""","lineType":"center"""")) {
+            val info = layer(old)
+            assertFalse(old, info.editable)
+            assertNull(info.entityCount)
+            assertTrue(info.extrudable)
+        }
+        assertNull(layer(""","entityCount":-1""").entityCount)
+        assertEquals(0, layer(""","entityCount":0""").entityCount)
+    }
+
+    @Test
+    fun parsesRebuildAndCloseFlags() {
+        val arc = """{"id":7,"kind":"arc","radiusMm":10,"sweepDeg":90,"arcLengthMm":15.7,"startDeg":295}"""
+        assertEquals(EntityDetails.Arc(7, 10.0, 90.0, 15.7, 295.0), summary(arc)!!.entity)
+        fun polyline(vertices: Int, extra: String) =
+            summary("""{"id":7,"kind":"polyline","vertexCount":$vertices,"closed":false,"lengthMm":20,"areaMm2":null$extra}""")!!
+                .entity as EntityDetails.Polyline
+        assertTrue(polyline(2, ""","canClose":true""").canClose)
+        assertFalse(polyline(3, ""","canClose":false""").canClose)
+        assertEquals(listOf(false, true), listOf(2, 3).map { polyline(it, "").canClose })
+        val flags = hud(
+            "select",
+            """"selection":[7],"dimension":null,"selectionSummary":{"count":1,"counts":{"line":1},
+            "bounds":{"minX":0,"minY":0,"maxX":1,"maxY":1,"widthMm":1,"heightMm":1},"layerId":1,"construction":false,
+            "entity":null,"canJoin":true,"canExplode":"yes"}""",
+        ).selectionSummary!!
+        assertTrue(flags.canJoin && !flags.canExplode)
+        assertFalse(summary("null")!!.run { canJoin || canExplode })
     }
 
     @Test

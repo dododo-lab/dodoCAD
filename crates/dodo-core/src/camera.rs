@@ -54,6 +54,34 @@ impl Camera2D {
     }
 }
 
+/// 3D 표준 시점. 평면·정면·측면은 오빗 한계 안에서 가장 가까운 각도다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewPreset {
+    Iso,
+    Top,
+    Front,
+    Right,
+}
+
+impl ViewPreset {
+    pub const ALL: [(Self, &'static str); 4] =
+        [(Self::Iso, "iso"), (Self::Top, "top"), (Self::Front, "front"), (Self::Right, "right")];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, n)| *n == name).map(|(p, _)| *p)
+    }
+    /// (방위각, 고도) 라디안.
+    pub fn angles(self) -> (f64, f64) {
+        let (low, high) = (Camera3D::PITCH.0.to_radians(), Camera3D::PITCH.1.to_radians());
+        match self {
+            Self::Iso => Camera3D::ISO,
+            Self::Top => (0.0, high),
+            Self::Front => (0.0, low),
+            Self::Right => (std::f64::consts::FRAC_PI_2, low),
+        }
+    }
+}
+
 /// 중심을 바라보는 우수계 원근 카메라(+Z 위).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera3D {
@@ -70,17 +98,23 @@ pub struct Camera3D {
 impl Camera3D {
     pub const FOV_Y: f64 = 40.0 * std::f64::consts::PI / 180.0;
     const PITCH: (f64, f64) = (5.0, 85.0);
+    /// 맞춤의 기본 등각 시점(방위각, 고도).
+    const ISO: (f64, f64) = (0.55, 0.82);
 
     pub fn fit(min: DVec3, max: DVec3, aspect: f64) -> Self {
         let radius = ((max - min).length() * 0.5).max(1e-3);
         let half = (Self::FOV_Y * 0.5).min(((Self::FOV_Y * 0.5).tan() * aspect.max(0.05)).atan());
         Self {
             target: (min + max) * 0.5,
-            yaw: 0.55,
-            pitch: 0.82,
+            yaw: Self::ISO.0,
+            pitch: Self::ISO.1,
             distance: radius / half.sin() * 1.02,
             scene_radius: radius,
         }
+    }
+    /// 대상과 거리는 두고 바라보는 방향만 바꾼다.
+    pub fn facing(self, (yaw, pitch): (f64, f64)) -> Self {
+        Self { yaw, pitch, ..self }
     }
     pub fn eye(&self) -> DVec3 {
         let (sy, cy) = self.yaw.sin_cos();
@@ -192,6 +226,40 @@ mod tests {
         let mut c = fit;
         c.zoom_at(anchor, f64::NAN, vp);
         assert_eq!(c.distance, fit.distance);
+    }
+
+    /// 표준 시점은 오빗 한계 안이라 이어서 돌려도 튀지 않고, 어떤 화면비에서도 바닥 계산에 쓸 역행렬이 있다.
+    #[test]
+    fn presets_face_their_side_and_stay_invertible() {
+        use std::f64::consts::FRAC_PI_2;
+        let angle = |name: &str| ViewPreset::parse(name).unwrap().angles();
+        assert_eq!(angle("iso"), (0.55, 0.82));
+        assert_eq!(angle("top"), (0.0, 85f64.to_radians()));
+        assert_eq!(angle("front"), (0.0, 5f64.to_radians()));
+        assert_eq!(angle("right"), (FRAC_PI_2, 5f64.to_radians()));
+        assert_eq!(ViewPreset::parse("back"), None);
+        for far in [0.0, 9e8] {
+            let (lo, hi) = (DVec3::new(far - 80.0, -45.0, 0.0), DVec3::new(far + 80.0, 45.0, 18.0));
+            for (aspect, (preset, name)) in [0.05, 0.4, 1.0, 2.4, 12.0].into_iter().zip(ViewPreset::ALL.iter().cycle())
+            {
+                let fit = Camera3D::fit(lo, hi, aspect);
+                let c = fit.facing(preset.angles());
+                assert_eq!((c.target, c.distance), (fit.target, fit.distance));
+                let mut turned = c;
+                turned.orbit(0.0, 0.0);
+                assert!((turned.yaw - c.yaw).abs() < 1e-12 && turned.pitch == c.pitch, "{name}");
+                let vp = Vec2::new(1000.0 * aspect, 1000.0);
+                assert!(c.project(c.target, vp).unwrap().distance(vp * 0.5) < 1e-3);
+                let mut local = c;
+                local.target -= (lo + hi) * 0.5;
+                assert!((local.projection(aspect) * local.view()).inverse().is_finite());
+            }
+        }
+        let fit = Camera3D::fit(DVec3::splat(-1.0), DVec3::ONE, 1.0);
+        let back = |p: ViewPreset| (fit.facing(p.angles()).eye() - fit.target).normalize();
+        assert!(
+            back(ViewPreset::Top).z > 0.99 && back(ViewPreset::Front).y < -0.99 && back(ViewPreset::Right).x > 0.99
+        );
     }
 
     #[test]

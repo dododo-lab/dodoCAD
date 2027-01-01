@@ -78,6 +78,11 @@ impl Ui {
     fn tool(&mut self, name: &str) {
         self.s.set_tool(name).unwrap();
     }
+    /// 실패할 수도 있는 도구 선택.
+    fn tool_result(&mut self, name: &str) {
+        let r = self.s.set_tool(name);
+        let _ = self.s.finish(r);
+    }
     fn submit(&mut self, field: &str, value: &str) -> Result<(), ApiError> {
         let r = self.s.submit_dimension(field, value);
         self.s.finish(r)
@@ -399,7 +404,8 @@ fn locking_layers_through_contract() {
     assert_eq!(ui.s.layers()["activeId"], 6);
     assert_eq!(
         ui.s.layers()["layers"][0],
-        json!({"id": 1, "name": "외곽", "color": "#DCEAFA", "visible": true, "locked": true})
+        json!({"id": 1, "name": "외곽", "color": "#DCEAFA", "visible": true, "locked": true,
+            "lineType": "continuous", "extrudable": true, "entityCount": ui.s.doc().entities().filter(|e| e.layer == 1).count()})
     );
 }
 
@@ -957,6 +963,7 @@ fn solid_view_orbits_with_buttons_and_zooms_with_scroll() {
     ui.send_ext("down", pointer(0, "mouse", at), 0x04, 0.0);
     ui.send_ext("move", pointer(0, "mouse", at + Vec2::new(80.0, 0.0)), 0x04, 0.0);
     ui.send_ext("up", pointer(0, "mouse", at), 0, 0.0);
+    assert_eq!(ui.s.hud()["viewPreset"], Value::Null);
     let turned = ui.s.camera_3d().unwrap();
     assert_ne!(turned.yaw, far.yaw);
     assert_eq!((turned.target, turned.distance), (far.target, far.distance), "팬이 아니라 오빗이다");
@@ -1619,13 +1626,19 @@ fn update_entity_edits_four_kinds_in_place() {
 #[test]
 fn unchanged_values_leave_no_history() {
     let tilted = segment((0.1, 0.2), (3.7, -9.3));
-    let keys = [("line", 2), ("circle", 1), ("rectangle", 3), ("text", 3)];
-    for g in every_kind().into_iter().chain([tilted]) {
+    let keys = [("line", 2), ("circle", 1), ("rectangle", 3), ("text", 3), ("arc", 3), ("polyline", 1)];
+    let turned = Geometry::Arc { center: Vec2::new(1.0, 2.0), radius: 3.3, start: -7.1, sweep: 1.234_567_890_123 };
+    for g in every_kind().into_iter().chain([tilted, turned]) {
         let mut ui = only(g.clone());
         let mut entity = summary(&ui)["entity"].clone();
         let Some((_, fields)) = keys.iter().find(|(k, _)| entity["kind"] == *k) else { continue };
         let map = entity.as_object_mut().unwrap();
-        map.retain(|k, _| !["areaMm2", "circumferenceMm"].contains(&k.as_str()));
+        map.retain(|k, _| {
+            !["areaMm2", "circumferenceMm", "arcLengthMm", "vertexCount", "canClose"].contains(&k.as_str())
+        });
+        if map["kind"] == "polyline" {
+            map.remove("lengthMm");
+        }
         map.insert("action".into(), json!("updateEntity"));
         assert_eq!(map.len(), fields + 3);
         let revision = ui.s.hud()["docRevision"].clone();
@@ -1683,7 +1696,9 @@ fn malformed_actions_are_rejected() {
         ("null".into(), InvalidEvent, None),
         ("{}".into(), InvalidEvent, Some("action")),
         (r#"{"action":7}"#.into(), InvalidEvent, Some("action")),
-        (r#"{"action":"explode"}"#.into(), InvalidEvent, Some("action")),
+        (r#"{"action":"burst"}"#.into(), InvalidEvent, Some("action")),
+        (r#"{"action":"explode"}"#.into(), InvalidDimension, None),
+        (r#"{"action":"join"}"#.into(), InvalidDimension, None),
         (r#"{"action":"selectAll","extra":1}"#.into(), InvalidEvent, Some("extra")),
         (r#"{"action":"setEntityLayer"}"#.into(), InvalidEvent, Some("layerId")),
         (r#"{"action":"setEntityLayer","layerId":"2"}"#.into(), InvalidEvent, Some("layerId")),
@@ -1710,7 +1725,8 @@ fn malformed_actions_are_rejected() {
         (swap(update, "\"id\":1", "\"id\":2"), NotFound, None),
         (swap(update, "\"id\":1", "\"id\":1.5"), InvalidEvent, Some("id")),
         (swap(update, "\"line\"", "\"spline\""), InvalidEvent, Some("kind")),
-        (swap(update, "\"line\"", "\"arc\""), InvalidEvent, Some("kind")),
+        (swap(update, "\"line\"", "\"dimension\""), InvalidEvent, Some("kind")),
+        (swap(update, "\"line\"", "\"arc\""), InvalidEvent, Some("radiusMm")),
         (
             swap(update, "\"line\",\"lengthMm\":80,\"angleDeg\":30", "\"circle\",\"radiusMm\":3"),
             InvalidEvent,
@@ -1761,7 +1777,7 @@ fn summary_describes_each_kind() {
         ("line", &[("lengthMm", 80.0), ("angleDeg", 0.0)]),
         ("circle", &[("radiusMm", 5.0), ("circumferenceMm", 10.0 * PI), ("areaMm2", 25.0 * PI)]),
         ("rectangle", &[("widthMm", 20.0), ("heightMm", 10.0), ("rotationDeg", 90.0), ("areaMm2", 200.0)]),
-        ("arc", &[("radiusMm", 10.0), ("sweepDeg", 180.0), ("arcLengthMm", 10.0 * PI)]),
+        ("arc", &[("radiusMm", 10.0), ("startDeg", 0.0), ("sweepDeg", 180.0), ("arcLengthMm", 10.0 * PI)]),
         ("polyline", &[("vertexCount", 2.0), ("lengthMm", 20.0 + 10.0 * PI), ("areaMm2", 50.0 * PI)]),
         ("text", &[("heightMm", 4.0), ("rotationDeg", 0.5f64.to_degrees())]),
         ("dimension", &[]),
@@ -1939,4 +1955,348 @@ fn zero_chamfer_shows_one_point() {
     let revision = ui.s.hud()["docRevision"].clone();
     ui.tap(0.0, 12.0).unwrap();
     assert_eq!((&ui.s.hud()["docRevision"], ui.s.hud()["pending"].as_bool()), (&revision, Some(false)));
+}
+
+// ── v0.10: 분해·결합·원호·레이어 편집과 3D 보기 ───────────────────
+
+fn select_all(ui: &mut Ui) {
+    act(ui, json!({"action": "selectAll"})).unwrap();
+}
+
+fn selected(ui: &Ui) -> Vec<u64> {
+    serde_json::from_value(ui.s.hud()["selection"].clone()).unwrap()
+}
+
+/// 가능하다고 보인 명령은 성공하고, 결과 선택과 되돌린 선택이 HUD에 그대로 나온다.
+#[test]
+fn join_and_explode_follow_the_summary() {
+    let corner = |a, b| segment(a, b);
+    let mut ui = doc_with(vec![
+        corner((0.0, 0.0), (30.0, 0.0)),
+        corner((30.0, 20.0), (30.0, 0.0)),
+        Geometry::Arc { center: Vec2::new(15.0, 20.0), radius: 15.0, start: 0.0, sweep: std::f64::consts::PI },
+        corner((0.0, 20.0), (0.0, 0.0)),
+    ]);
+    let (join, explode) = (json!({"action": "join"}), json!({"action": "explode"}));
+    select_all(&mut ui);
+    let s = summary(&ui);
+    assert_eq!((&s["canJoin"], &s["canExplode"]), (&json!(true), &json!(false)));
+    assert_eq!(act(&mut ui, join.clone()), Ok(true));
+    assert_eq!((ui.count(), selected(&ui)), (1, vec![5]));
+    assert_eq!(ui.s.hud()["haptic"]["kind"], "confirm");
+    let s = summary(&ui);
+    assert_eq!((&s["canJoin"], &s["canExplode"]), (&json!(false), &json!(true)));
+    assert_eq!(s["explodeCount"], 1);
+    assert_eq!((&s["entity"]["closed"], &s["entity"]["canClose"]), (&json!(true), &json!(true)));
+    let e = act(&mut ui, join.clone()).unwrap_err();
+    assert_eq!((e.code, e.message.as_str()), (ErrorCode::InvalidDimension, "끝점이 맞닿은 두 객체 이상을 선택하세요"));
+    assert_eq!(act(&mut ui, explode.clone()), Ok(true));
+    assert_eq!(selected(&ui), [6, 7, 8, 9]);
+    let undo = |ui: &mut Ui| {
+        let r = ui.s.undo();
+        ui.s.finish(r).unwrap();
+    };
+    undo(&mut ui);
+    assert_eq!(selected(&ui), [5]);
+    undo(&mut ui);
+    assert_eq!((selected(&ui), &summary(&ui)["canJoin"]), (vec![1, 2, 3, 4], &json!(true)));
+    ui.s.redo().unwrap();
+    assert_eq!(selected(&ui), [5]);
+
+    // 3D에서는 형상을 바꾸지 않는다.
+    ui.s.set_view_mode("3d").unwrap();
+    let before = ui.document_state();
+    let close = json!({"action": "updateEntity", "id": 5, "kind": "polyline", "closed": false});
+    for request in [join.clone(), explode.clone(), close] {
+        assert_eq!(act(&mut ui, request).unwrap_err().code, ErrorCode::InvalidEvent);
+        assert_eq!(ui.document_state(), before);
+    }
+    ui.s.set_view_mode("2d").unwrap();
+    act(&mut ui, json!({"action": "clearSelection"})).unwrap();
+    for request in [join, explode] {
+        assert_eq!(act(&mut ui, request).unwrap_err().code, ErrorCode::NotFound);
+    }
+}
+
+#[test]
+fn arcs_are_edited_about_their_center() {
+    let center = Vec2::new(-40.0, 3.0);
+    let mut ui = only(Geometry::Arc { center, radius: 10.0, start: 0.3, sweep: 1.0 });
+    let update = |r: f64, start: f64, sweep: f64| json!({"action": "updateEntity", "id": 1, "kind": "arc", "radiusMm": r, "startDeg": start, "sweepDeg": sweep});
+    assert_eq!(act(&mut ui, update(12.5, 25.0, -90.0)), Ok(true));
+    let e = summary(&ui)["entity"].clone();
+    for (key, value) in
+        [("radiusMm", 12.5), ("startDeg", 295.0), ("sweepDeg", 90.0), ("arcLengthMm", 19.634954084936208)]
+    {
+        near(&e[key], value);
+    }
+    let Geometry::Arc { center: c, start, sweep, .. } = ui.last() else { panic!() };
+    assert!(c == center && sweep > 0.0);
+    close(
+        c + 12.5 * dodo_core::geom::unit(start + sweep),
+        -40.0 + 12.5 * 25f64.to_radians().cos(),
+        3.0 + 12.5 * 25f64.to_radians().sin(),
+    );
+    // 같은 궤적을 다르게 적어도 바뀐 것이 없다.
+    for same in [update(12.5, 295.0, 90.0), update(12.5, -65.0, 90.0), update(12.5, 655.0, 90.0)] {
+        assert_eq!(act(&mut ui, same.clone()), Ok(false), "{same}");
+    }
+    let before = ui.document_state();
+    for (request, field) in [
+        (update(12.5, 0.0, 0.0), "sweepDeg"),
+        (update(12.5, 0.0, 360.0), "sweepDeg"),
+        (update(12.5, 0.0, -360.0), "sweepDeg"),
+        (update(12.5, 0.0, 1e-12), "sweepDeg"),
+        (update(0.0, 0.0, 90.0), "radiusMm"),
+        (update(-1.0, 0.0, 90.0), "radiusMm"),
+        (update(1e-9, 0.0, 90.0), "radiusMm"),
+        (update(1e300, 0.0, 90.0), "radiusMm"),
+    ] {
+        let e = act(&mut ui, request.clone()).unwrap_err();
+        assert_eq!((e.code, e.field.as_deref()), (ErrorCode::InvalidDimension, Some(field)), "{request}");
+        assert_eq!(ui.document_state(), before);
+    }
+    assert_eq!(act(&mut ui, update(12.5, 0.0, 359.9)), Ok(true));
+    // 반지름만 고치면 각도의 라디안은 그대로다.
+    let mut ui = only(Geometry::Arc { center, radius: 10.0, start: -7.1, sweep: 1.1 });
+    let e = summary(&ui)["entity"].clone();
+    act(&mut ui, update(20.0, e["startDeg"].as_f64().unwrap(), e["sweepDeg"].as_f64().unwrap())).unwrap();
+    assert_eq!(ui.last(), Geometry::Arc { center, radius: 20.0, start: -7.1, sweep: 1.1 });
+}
+
+#[test]
+fn polylines_open_and_close_without_losing_bulges() {
+    use dodo_core::PolyVertex;
+    let set = |closed: bool| json!({"action": "updateEntity", "id": 1, "kind": "polyline", "closed": closed});
+    let poly = |bulges: &[f64], closed| Geometry::Polyline {
+        vertices: bulges
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| PolyVertex::new(i as f64 * 10.0, (i % 2) as f64 * 8.0, b))
+            .collect(),
+        closed,
+    };
+    // 닫기 구간이 호인 윤곽은 열었다가 닫아도 원래 호가 살아난다.
+    let original = poly(&[0.0, 0.3, -0.7], true);
+    let mut ui = only(original.clone());
+    assert_eq!(act(&mut ui, set(false)), Ok(true));
+    let s = summary(&ui)["entity"].clone();
+    assert!(s["areaMm2"].is_null() && s["canClose"] == true);
+    assert_eq!(act(&mut ui, set(false)), Ok(false));
+    assert_eq!(act(&mut ui, set(true)), Ok(true));
+    assert_eq!(ui.last(), original);
+
+    let mut line = only(poly(&[0.0, 0.0], false));
+    assert_eq!(summary(&line)["entity"]["canClose"], false);
+    let e = act(&mut line, set(true)).unwrap_err();
+    assert_eq!((e.code, e.field.as_deref()), (ErrorCode::InvalidDimension, Some("closed")));
+    assert_eq!(e.message, "직선만 있으면 정점이 3개 이상 필요합니다");
+    let mut curved = only(poly(&[0.5, 0.0], false));
+    assert_eq!(act(&mut curved, set(true)), Ok(true));
+    let request = json!({"action": "updateEntity", "id": 1, "kind": "polyline", "closed": 1});
+    assert_eq!(act(&mut curved, request).unwrap_err().code, ErrorCode::InvalidEvent);
+}
+
+#[test]
+fn layers_are_edited_in_both_modes() {
+    let mut ui = Ui::new();
+    let counts = |ui: &Ui| -> Vec<u64> {
+        ui.s.layers()["layers"].as_array().unwrap().iter().map(|l| l["entityCount"].as_u64().unwrap()).collect()
+    };
+    assert_eq!(counts(&ui).iter().sum::<u64>(), ui.count() as u64);
+    let update = json!({"action": "updateLayer", "layerId": 2, "name": " 가공선 ", "colorHex": "#71ceff", "lineType": "hidden", "extrudable": false});
+    let active = ui.s.layers()["activeId"].clone();
+    assert_eq!(act(&mut ui, update.clone()), Ok(true));
+    let layer = ui.s.layers()["layers"][1].clone();
+    assert_eq!(
+        layer,
+        json!({"id": 2, "name": "가공선", "color": "#71CEFF", "visible": true, "locked": false,
+            "lineType": "hidden", "extrudable": false, "entityCount": counts(&ui)[1]})
+    );
+    assert_eq!(ui.s.layers()["activeId"], active);
+    let revision = (ui.s.hud()["docRevision"].clone(), ui.s.hud()["haptic"].clone(), ui.s.layers_revision());
+    assert_eq!(act(&mut ui, update.clone()), Ok(false));
+    assert_eq!((ui.s.hud()["docRevision"].clone(), ui.s.hud()["haptic"].clone(), ui.s.layers_revision()), revision);
+
+    let with = |key: &str, value: Value| {
+        let mut u = update.clone();
+        u[key] = value;
+        u
+    };
+    let mut extra = update.clone();
+    extra["visible"] = json!(true);
+    let mut missing = update.clone();
+    missing.as_object_mut().unwrap().remove("extrudable");
+    use ErrorCode::{InvalidDimension, InvalidEvent, NotFound};
+    let cases = [
+        (with("name", json!("외곽")), InvalidDimension, "name"),
+        (with("name", json!(" ")), InvalidDimension, "name"),
+        (with("name", json!(3)), InvalidEvent, "name"),
+        (with("colorHex", json!("71CEFF")), InvalidDimension, "colorHex"),
+        (with("lineType", json!("dashed")), InvalidEvent, "lineType"),
+        (with("extrudable", json!("no")), InvalidEvent, "extrudable"),
+        (with("layerId", json!(99)), NotFound, "layerId"),
+        (with("layerId", json!("2")), InvalidEvent, "layerId"),
+        (extra, InvalidEvent, "visible"),
+        (missing, InvalidEvent, "extrudable"),
+    ];
+    for (request, code, field) in cases {
+        let e = act(&mut ui, request.clone()).unwrap_err();
+        assert_eq!((e.code, e.field.as_deref()), (code, Some(field)), "{request}");
+        assert_eq!(ui.s.layers()["layers"][1], layer);
+    }
+
+    // 3D에서도 바꿀 수 있고, 잠긴 레이어의 속성도 고친다. 돌출에서 빼면 모델이 따라온다.
+    ui.s.undo().unwrap();
+    ui.s.set_view_mode("3d").unwrap();
+    let volume = |ui: &Ui| ui.s.hud()["solidSummary"]["volumeMm3"].as_f64();
+    let whole = volume(&ui).unwrap();
+    ui.s.toggle_layer(2, "locked", true).unwrap();
+    assert_eq!(act(&mut ui, update), Ok(true));
+    assert!(volume(&ui).unwrap() > whole, "구멍이 단면에서 빠진다");
+}
+
+#[test]
+fn grid_visibility_is_a_view_setting() {
+    let mut ui = Ui::new();
+    let shown = |ui: &mut Ui| {
+        ui.s.with_frame(|f| match f {
+            dodo_render::Frame::Plan(s) => s.show_grid,
+            dodo_render::Frame::Solid(s) => s.show_grid,
+            dodo_render::Frame::Empty => panic!("빈 화면"),
+        })
+    };
+    let set = |visible: bool| json!({"action": "setGridVisible", "visible": visible});
+    assert!(shown(&mut ui) && ui.s.hud()["showGrid"] == true);
+    let (state, step) = (ui.document_state(), ui.s.hud()["gridStepMm"].clone());
+    assert_eq!(act(&mut ui, set(false)), Ok(true));
+    assert_eq!(act(&mut ui, set(false)), Ok(false));
+    assert!(!shown(&mut ui) && ui.s.hud()["showGrid"] == false);
+    assert_eq!((ui.document_state(), &ui.s.hud()["gridStepMm"]), (state, &step));
+    ui.s.set_view_mode("3d").unwrap();
+    assert!(!shown(&mut ui), "두 모드가 함께 쓴다");
+    assert_eq!(act(&mut ui, set(true)), Ok(true));
+    assert!(shown(&mut ui));
+    act(&mut ui, set(false)).unwrap();
+    let document = ui.s.export_document().unwrap();
+    ui.s.import_document(&document).unwrap();
+    assert!(!shown(&mut ui), "도면을 바꿔도 유지한다");
+    for bad in [json!({"action": "setGridVisible"}), json!({"action": "setGridVisible", "visible": 0})] {
+        assert_eq!(act(&mut ui, bad).unwrap_err().code, ErrorCode::InvalidEvent);
+    }
+}
+
+#[test]
+fn preset_survives_pinch_until_twist() {
+    let mut ui = Ui::new();
+    ui.s.set_view_mode("3d").unwrap();
+    act(&mut ui, json!({"action": "setView3D", "preset": "top"})).unwrap();
+    let a = pointer(0, "finger", Vec2::new(200.0, 400.0));
+    let pair = |y| [a.clone(), pointer(1, "finger", Vec2::new(600.0, y))];
+    ui.send("down", 0, std::slice::from_ref(&a)).unwrap();
+    ui.send("pointerDown", 1, &pair(400.0)).unwrap();
+    ui.send("move", -1, &[a.clone(), pointer(1, "finger", Vec2::new(700.0, 400.0))]).unwrap();
+    assert_eq!(ui.s.hud()["viewPreset"], "top");
+    ui.send("move", -1, &pair(500.0)).unwrap();
+    assert_eq!(ui.s.hud()["viewPreset"], Value::Null);
+}
+
+#[test]
+fn join_preview_skips_isolated_lower_ids() {
+    let mut ui = doc_with(vec![
+        segment((100.0, 0.0), (110.0, 0.0)),
+        segment((0.0, 0.0), (10.0, 0.0)),
+        segment((10.0, 0.0), (20.0, 0.0)),
+    ]);
+    ui.tap_raw(5.0, 0.0);
+    act(&mut ui, json!({"action": "setEntityConstruction", "construction": true})).unwrap();
+    select_all(&mut ui);
+    let base = ui.s.doc().entity(2).unwrap();
+    let name = &ui.s.doc().layer(base.layer).unwrap().name;
+    assert_eq!(summary(&ui)["joinCount"], 2);
+    assert_eq!(summary(&ui)["joinBase"], json!({"layerName": name, "construction": true}));
+    act(&mut ui, json!({"action": "join"})).unwrap();
+    assert_eq!(summary(&ui)["construction"], true);
+}
+
+#[test]
+fn view_presets_refit_and_fit_keeps_the_direction() {
+    let mut ui = Ui::new();
+    let view = |name: &str| json!({"action": "setView3D", "preset": name});
+    assert_eq!(act(&mut ui, view("top")).unwrap_err().code, ErrorCode::InvalidEvent);
+    assert!(ui.s.camera_3d().is_none());
+    ui.s.set_view_mode("3d").unwrap();
+    ui.tool("fit");
+    let iso = ui.s.camera_3d().unwrap();
+    assert_eq!((iso.yaw, iso.pitch), (0.55, 0.82));
+    let (revision, layers) = (ui.s.hud()["docRevision"].clone(), ui.s.layers_revision());
+    for (name, yaw, pitch) in [("top", 0.0, 85f64), ("front", 0.0, 5f64), ("right", std::f64::consts::FRAC_PI_2, 5f64)]
+    {
+        ui.send_ext("scroll", pointer(0, "mouse", Vec2::new(300.0, 300.0)), 0, 3.0);
+        assert_eq!(act(&mut ui, view(name)), Ok(true));
+        let c = ui.s.camera_3d().unwrap();
+        assert_eq!((c.yaw, c.pitch), (yaw, pitch.to_radians()));
+        assert_eq!((c.target, c.distance), (iso.target, iso.distance), "팬과 줌은 초기화한다");
+        assert_eq!(act(&mut ui, view(name)), Ok(false));
+    }
+    // 자유롭게 돌린 방향은 맞춤 뒤에도 남고, 높이가 바뀌면 중심과 거리만 새로 맞춘다.
+    ui.drag_raw(Vec2::new(500.0, 900.0), Vec2::new(700.0, 1000.0));
+    assert_eq!(ui.s.hud()["viewPreset"], Value::Null);
+    let turned = ui.s.camera_3d().unwrap();
+    ui.submit("height", "90").unwrap();
+    ui.tool("fit");
+    let fitted = ui.s.camera_3d().unwrap();
+    assert_eq!((fitted.yaw, fitted.pitch), (turned.yaw, turned.pitch));
+    assert!(fitted.target.z == 45.0 && fitted.distance > iso.distance);
+    ui.s.undo().unwrap();
+    assert_eq!((&ui.s.hud()["docRevision"], ui.s.hud()["canUndo"] == false), (&revision, true));
+    assert!(ui.s.layers_revision() > layers, "문서 상태가 오갔다");
+    for bad in [view("back"), json!({"action": "setView3D"}), json!({"action": "setView3D", "preset": 1})] {
+        assert_eq!(act(&mut ui, bad).unwrap_err().code, ErrorCode::InvalidEvent);
+    }
+
+    // 모델이 사라지면 오류를 알리고 보던 시점은 그대로 둔다.
+    let before = ui.s.camera_3d();
+    for layer in [1, 2] {
+        ui.s.toggle_layer(layer, "visible", false).unwrap();
+    }
+    assert_eq!(act(&mut ui, view("top")).unwrap_err().code, ErrorCode::InvalidProfile);
+    ui.tool_result("fit");
+    assert_eq!(ui.s.camera_3d(), before);
+    assert!(ui.s.hud()["solidSummary"].is_null());
+}
+
+/// 높이를 바꾼 직후의 HUD도 새 모델의 값이다.
+#[test]
+fn solid_summary_follows_the_document() {
+    let mut ui = doc_with(vec![Geometry::rect_from_corners(Vec2::new(5.0, 5.0), Vec2::new(15.0, 25.0))]);
+    assert!(ui.s.hud()["solidSummary"].is_null());
+    ui.submit("height", "5").unwrap();
+    ui.s.set_view_mode("3d").unwrap();
+    let expect = |ui: &Ui, height: f64| {
+        let s = ui.s.hud()["solidSummary"].clone();
+        for (key, value) in [
+            ("widthMm", 10.0),
+            ("depthMm", 20.0),
+            ("heightMm", height),
+            ("volumeMm3", 200.0 * height),
+            ("triangleCount", 12.0),
+        ] {
+            near(&s[key], value);
+        }
+    };
+    expect(&ui, 5.0);
+    for h in [6.0, 7.5, 40.0] {
+        ui.submit("height", &h.to_string()).unwrap();
+        expect(&ui, h);
+    }
+    let r = ui.s.undo();
+    ui.s.finish(r).unwrap();
+    expect(&ui, ui.s.doc().height_mm());
+    act(&mut ui, json!({"action": "selectAll"})).unwrap();
+    act(&mut ui, json!({"action": "setEntityConstruction", "construction": true})).unwrap();
+    assert!(ui.s.hud()["solidSummary"].is_null(), "무효가 되면 이전 수치를 지운다");
+    let r = ui.s.undo();
+    ui.s.finish(r).unwrap();
+    expect(&ui, ui.s.doc().height_mm());
 }

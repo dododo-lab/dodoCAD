@@ -6,6 +6,10 @@ use crate::history::{Change, History};
 use crate::{CadError, Document, Entity, EntityId, Geometry, LayerId, PolyVertex, Result, Vec2};
 use std::f64::consts::TAU;
 
+mod topology;
+
+pub use topology::{JOIN_TOLERANCE_MM, Rebuild, plan_explode, plan_join};
+
 /// 배열 한 번에 더할 수 있는 객체 수.
 pub const MAX_ARRAY_COPIES: usize = 500;
 pub const ARRAY_LIMIT_MESSAGE: &str = "사본은 최대 500개까지 만들 수 있습니다. 개수를 줄이세요.";
@@ -108,6 +112,14 @@ pub enum Command {
     Delete {
         ids: Vec<EntityId>,
     },
+    /// 사각형과 폴리선을 구간마다 독립된 선·호로 나눈다. 나눌 수 없는 형상은 그대로 둔다.
+    Explode {
+        ids: Vec<EntityId>,
+    },
+    /// 끝점이 맞닿은 열린 선·호·폴리선을 가장 적은 수의 폴리선으로 잇는다.
+    Join {
+        ids: Vec<EntityId>,
+    },
     SetLayerVisible {
         layer: LayerId,
         visible: bool,
@@ -123,6 +135,14 @@ pub enum Command {
     AddLayer {
         name: String,
         color: [u8; 3],
+    },
+    /// 레이어의 이름·색·선종·돌출 포함만 바꾼다. 표시·잠금·순서는 그대로다.
+    UpdateLayer {
+        layer: LayerId,
+        name: String,
+        color: [u8; 3],
+        line_type: LineType,
+        extrudable: bool,
     },
     /// 레이어를 지우고 소속 형상을 남은 레이어로 옮긴다. 마지막 레이어는 지울 수 없다.
     DeleteLayer {
@@ -191,12 +211,12 @@ impl Editor {
         self.selection.dedup();
     }
     pub fn undo(&mut self) -> bool {
-        let done = self.history.undo(&mut self.doc);
+        let done = self.history.undo(&mut self.doc, &mut self.selection);
         self.prune_selection();
         done
     }
     pub fn redo(&mut self) -> bool {
-        let done = self.history.redo(&mut self.doc);
+        let done = self.history.redo(&mut self.doc, &mut self.selection);
         self.prune_selection();
         done
     }
@@ -211,7 +231,10 @@ impl Editor {
     }
 
     /// 명령을 원자적으로 실행하고 새로 만들었거나 바꾼 엔티티 ID를 반환한다.
+    ///
+    /// 분해와 결합은 원본이 사라지므로 결과를 새로 선택하고, 되돌리거나 다시 실행할 때 선택도 함께 복원한다.
     pub fn execute(&mut self, command: Command) -> Result<Vec<EntityId>> {
+        let reselects = matches!(command, Command::Explode { .. } | Command::Join { .. });
         let mut plan = Plan { doc: &self.doc, next_id: self.doc.next_id, changes: vec![] };
         plan.build(command)?;
         let Plan { next_id, changes, .. } = plan;
@@ -220,7 +243,7 @@ impl Editor {
                 e.geometry.validate()?;
             }
         }
-        let touched = changes
+        let touched: Vec<EntityId> = changes
             .iter()
             .filter_map(|c| match c {
                 Change::Entity { after: Some(e), .. } => Some(e.id),
@@ -228,7 +251,8 @@ impl Editor {
             })
             .collect();
         self.doc.next_id = next_id;
-        self.history.commit(&mut self.doc, changes);
+        let selection = reselects.then(|| (std::mem::replace(&mut self.selection, touched.clone()), touched.clone()));
+        self.history.commit(&mut self.doc, changes, selection);
         self.prune_selection();
         Ok(touched)
     }
@@ -260,6 +284,42 @@ pub fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
     ids.iter().filter_map(|id| doc.entity(*id)).fold(Aabb::EMPTY, |b, e| b.union(e.geometry.bbox()))
 }
 
+/// 보이고 잠기지 않은 레이어의 형상.
+fn editable(doc: &Document, id: EntityId) -> Result<&Entity> {
+    let e = doc.entity(id).ok_or_else(|| CadError::NotFound(format!("형상 {id}을(를) 찾을 수 없습니다")))?;
+    open_layer(doc, e.layer)?;
+    Ok(e)
+}
+
+fn open_layer(doc: &Document, id: LayerId) -> Result<()> {
+    let l = layer(doc, id)?;
+    if l.locked {
+        return Err(CadError::LayerLocked(l.name.clone()));
+    }
+    if !l.visible {
+        return Err(CadError::NotFound(format!("숨긴 레이어입니다: {}", l.name)));
+    }
+    Ok(())
+}
+
+fn layer(doc: &Document, id: LayerId) -> Result<&Layer> {
+    doc.layer(id).ok_or_else(|| CadError::NotFound(format!("레이어 {id}을(를) 찾을 수 없습니다")))
+}
+
+/// 앞뒤 공백을 없앤 레이어 이름. `own`은 이름을 바꾸는 레이어 자신이라 중복으로 보지 않는다.
+fn layer_name(doc: &Document, name: &str, own: Option<LayerId>) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(char::is_control) || name.chars().count() > 255 {
+        return Err(CadError::geometry("레이어 이름은 줄바꿈 없는 1~255자여야 합니다"));
+    }
+    // DXF는 레이어 이름의 대소문자를 구분하지 않는다.
+    let key = name.to_lowercase();
+    if doc.layers().iter().any(|l| Some(l.id) != own && l.name.trim().to_lowercase() == key) {
+        return Err(CadError::geometry(format!("같은 이름의 레이어가 있습니다: {name}")));
+    }
+    Ok(name.into())
+}
+
 struct Plan<'a> {
     doc: &'a Document,
     next_id: EntityId,
@@ -268,20 +328,20 @@ struct Plan<'a> {
 
 impl Plan<'_> {
     fn editable(&self, id: EntityId) -> Result<&Entity> {
-        let e = self.doc.entity(id).ok_or_else(|| CadError::NotFound(format!("형상 {id}을(를) 찾을 수 없습니다")))?;
-        self.open_layer(e.layer)?;
-        Ok(e)
+        editable(self.doc, id)
     }
-    fn layer(&self, id: LayerId) -> Result<&Layer> {
-        self.doc.layer(id).ok_or_else(|| CadError::NotFound(format!("레이어 {id}을(를) 찾을 수 없습니다")))
-    }
-    fn open_layer(&self, id: LayerId) -> Result<()> {
-        let l = self.layer(id)?;
-        if l.locked {
-            return Err(CadError::LayerLocked(l.name.clone()));
+    /// 원본을 모두 지우고 계획한 형상을 새로 만든다.
+    fn rebuild(&mut self, plan: Vec<Rebuild>) -> Result<()> {
+        for id in plan.iter().flat_map(|r| &r.sources) {
+            let before = Some(self.editable(*id)?.clone());
+            self.changes.push(Change::Entity { before, after: None });
         }
-        if !l.visible {
-            return Err(CadError::NotFound(format!("숨긴 레이어입니다: {}", l.name)));
+        for r in plan {
+            let base = self.editable(r.sources[0])?;
+            let (layer, construction) = (base.layer, base.construction);
+            for g in r.geometry {
+                self.create(layer, construction, g);
+            }
         }
         Ok(())
     }
@@ -379,7 +439,7 @@ impl Plan<'_> {
     }
 
     fn set_layer(&mut self, id: LayerId, edit: impl FnOnce(&mut Layer)) -> Result<()> {
-        let before = self.layer(id)?.clone();
+        let before = layer(self.doc, id)?.clone();
         let mut after = before.clone();
         edit(&mut after);
         if before != after {
@@ -396,36 +456,22 @@ impl Plan<'_> {
     }
 
     fn add_layer(&mut self, name: &str, color: [u8; 3]) -> Result<()> {
-        let name = name.trim();
-        if name.is_empty() || name.chars().any(char::is_control) || name.chars().count() > 255 {
-            return Err(CadError::geometry("레이어 이름은 줄바꿈 없는 1~255자여야 합니다"));
-        }
-        // DXF는 레이어 이름의 대소문자를 구분하지 않는다.
-        if self.doc.layers().iter().any(|l| l.name.trim().to_lowercase() == name.to_lowercase()) {
-            return Err(CadError::geometry(format!("같은 이름의 레이어가 있습니다: {name}")));
-        }
+        let name = layer_name(self.doc, name, None)?;
         let max = self.doc.layers().iter().map(|l| l.id).max().unwrap_or(0);
         let id = if max < i64::MAX as u64 {
             max + 1
         } else {
             (1..).find(|&id| self.doc.layer(id).is_none()).expect("레이어 수는 유한하다")
         };
-        let layer = Layer {
-            id,
-            name: name.into(),
-            color,
-            visible: true,
-            locked: false,
-            line_type: LineType::Continuous,
-            extrudable: true,
-        };
+        let layer =
+            Layer { id, name, color, visible: true, locked: false, line_type: LineType::Continuous, extrudable: true };
         self.changes.push(Change::AddLayer { index: self.doc.layers().len(), layer });
         self.activate(id);
         Ok(())
     }
 
     fn delete_layer(&mut self, id: LayerId) -> Result<()> {
-        let layer = self.layer(id)?.clone();
+        let layer = layer(self.doc, id)?.clone();
         let rest = || self.doc.layers().iter().map(|l| l.id).filter(|&l| l != id);
         let active = self.doc.active_layer;
         let target = rest()
@@ -451,7 +497,7 @@ impl Plan<'_> {
                 let layer = layer
                     .or(self.doc.active_layer)
                     .ok_or_else(|| CadError::NotFound("활성 레이어가 없습니다".into()))?;
-                self.open_layer(layer)?;
+                open_layer(self.doc, layer)?;
                 for g in geometry {
                     self.create(layer, false, g);
                 }
@@ -531,7 +577,7 @@ impl Plan<'_> {
                 }
             }
             Command::SetEntityLayer { ids, layer } => {
-                self.open_layer(layer)?;
+                open_layer(self.doc, layer)?;
                 self.each(ids, |e| e.layer = layer)?;
             }
             Command::SetEntityConstruction { ids, construction } => {
@@ -552,13 +598,21 @@ impl Plan<'_> {
                     self.changes.push(Change::Entity { before, after: None });
                 }
             }
+            Command::Explode { ids } => self.rebuild(plan_explode(self.doc, &ids)?)?,
+            Command::Join { ids } => self.rebuild(plan_join(self.doc, &ids)?)?,
             Command::SetLayerVisible { layer, visible } => self.set_layer(layer, |l| l.visible = visible)?,
             Command::SetLayerLocked { layer, locked } => self.set_layer(layer, |l| l.locked = locked)?,
             Command::SetActiveLayer { layer } => {
-                self.layer(layer)?;
+                self::layer(self.doc, layer)?;
                 self.activate(layer);
             }
             Command::AddLayer { name, color } => self.add_layer(&name, color)?,
+            Command::UpdateLayer { layer, name, color, line_type, extrudable } => {
+                // 없는 레이어면 이름보다 그 사실을 먼저 알린다.
+                self::layer(self.doc, layer)?;
+                let name = layer_name(self.doc, &name, Some(layer))?;
+                self.set_layer(layer, |l| *l = Layer { name, color, line_type, extrudable, ..l.clone() })?;
+            }
             Command::DeleteLayer { layer } => self.delete_layer(layer)?,
             Command::SetHeight { mm } => {
                 check_height(mm)?;

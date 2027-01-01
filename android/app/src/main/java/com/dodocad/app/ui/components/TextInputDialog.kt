@@ -32,6 +32,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -158,6 +163,13 @@ fun TextInputDialog(
     LaunchedEffect(Unit) { focus.requestFocus() }
 }
 
+/** 반복 입력까지 창에서 소비하고 키를 놓을 때 한 번만 닫는다. 시스템 뒤로 가기는 Dialog가 맡는다. */
+internal fun Modifier.dismissOnEscape(close: () -> Unit): Modifier = onPreviewKeyEvent {
+    if (it.key != Key.Escape) return@onPreviewKeyEvent false
+    if (it.type == KeyEventType.KeyUp && !it.nativeKeyEvent.isCanceled) close()
+    true
+}
+
 /** 키보드가 올라와도 버튼까지 스크롤할 수 있는 입력 대화상자. 뒤의 도면은 조작할 수 없다. */
 @Composable
 internal fun CadDialog(
@@ -179,7 +191,7 @@ internal fun CadDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
-        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp), Alignment.Center) {
+        Box(Modifier.dismissOnEscape(onCancel).fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp), Alignment.Center) {
             Surface(
                 modifier = Modifier.widthIn(max = maxWidth).fillMaxWidth(),
                 shape = PanelShape,

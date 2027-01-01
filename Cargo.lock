@@ -310,6 +310,7 @@ dependencies = [
  "android_logger",
  "dodo-core",
  "dodo-render",
+ "glam",
  "jni",
  "log",
  "ndk-sys",

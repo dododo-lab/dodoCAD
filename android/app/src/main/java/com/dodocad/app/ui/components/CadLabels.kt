@@ -8,7 +8,9 @@ import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.DimensionField
 import com.dodocad.app.bridge.EntityKind
 import com.dodocad.app.bridge.HudState
+import com.dodocad.app.bridge.LayerLineType
 import com.dodocad.app.bridge.SnapKind
+import com.dodocad.app.bridge.SolidSummary
 import com.dodocad.app.viewmodel.ArrayField
 import com.dodocad.app.viewmodel.PdfColorMode
 import com.dodocad.app.viewmodel.PdfExportScope
@@ -78,6 +80,14 @@ val DimensionField.label: Int
     }
 
 @get:StringRes
+val LayerLineType.label: Int
+    get() = when (this) {
+        LayerLineType.Continuous -> R.string.line_continuous
+        LayerLineType.Center -> R.string.line_center
+        LayerLineType.Hidden -> R.string.line_hidden
+    }
+
+@get:StringRes
 val PdfExportScope.label: Int
     get() = when (this) {
         PdfExportScope.All -> R.string.pdf_scope_all
@@ -139,6 +149,8 @@ val PropertyField.label: Int
         PropertyField.Height -> R.string.property_height
         PropertyField.Rotation -> R.string.property_rotation
         PropertyField.Content -> R.string.text_content
+        PropertyField.StartAngle -> R.string.property_start_angle
+        PropertyField.SweepAngle -> R.string.property_sweep_angle
     }
 
 /** 입력이 잘못됐을 때의 이유. */
@@ -146,6 +158,7 @@ val PropertyField.label: Int
 val PropertyField.problem: Int
     get() = when {
         this == PropertyField.Content -> R.string.text_content_empty
+        this == PropertyField.SweepAngle -> R.string.property_sweep_invalid
         positive -> R.string.property_positive
         else -> R.string.property_number
     }
@@ -233,3 +246,7 @@ fun Double.areaMm(): String = when {
     this < 0.01 -> "<0.01"
     else -> mm().trimEnd('0').trimEnd('.')
 }
+
+/** 체적과 단위. 1,000 mm³부터는 cm³로 적는다. */
+fun SolidSummary.volumeText(): String =
+    if (volumeMm3 >= 1_000.0) "${(volumeMm3 / 1_000.0).areaMm()} cm³" else "${volumeMm3.areaMm()} mm³"

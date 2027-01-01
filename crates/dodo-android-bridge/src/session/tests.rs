@@ -170,6 +170,32 @@ fn every_document_change_invalidates_both_caches() {
     }
 }
 
+/// 요약은 모델을 만들 때 한 번만 재고, HUD 조회와 시점 변경은 모델을 다시 만들지 않는다.
+#[test]
+fn summary_is_measured_once_per_model() {
+    let mut s = session(squares(3));
+    s.set_view_mode("3d").unwrap();
+    let revision = mesh_revision(&mut s);
+    let summary = s.hud()["solidSummary"].clone();
+    assert_eq!(summary["triangleCount"], 36);
+    for (i, preset) in ["iso", "top", "front", "right"].into_iter().cycle().take(1_000).enumerate() {
+        s.execute_action(&format!(r#"{{"action":"setView3D","preset":"{preset}"}}"#)).unwrap();
+        s.orbit_px(Vec2::new(i as f64, 3.0));
+        s.finish(Ok(())).unwrap();
+        assert_eq!(s.hud()["solidSummary"], summary);
+    }
+    s.execute_action(r#"{"action":"setGridVisible","visible":false}"#).unwrap();
+    s.set_grid_step(5.0).unwrap();
+    assert_eq!((mesh_revision(&mut s), calls(&s)), (revision, (1, 0)));
+    for h in 0..20 {
+        let r = s.submit_dimension("height", &format!("{}", 30 + h));
+        s.finish(r).unwrap();
+        assert_eq!(s.hud()["solidSummary"]["heightMm"], f64::from(30 + h));
+        s.hud();
+    }
+    assert_eq!(calls(&s), (21, 0));
+}
+
 /// 객체가 너무 많으면 2D에서는 계산하지 않고, 3D에서 만든 결과도 채움으로 꺼내 쓰지 않는다.
 #[test]
 fn crowded_plan_never_shows_a_fill() {

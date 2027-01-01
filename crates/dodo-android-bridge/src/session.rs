@@ -5,16 +5,19 @@ use dodo_core::document::{layers, parse_hex};
 use dodo_core::geom::{left, norm_angle, path_area, unit};
 use dodo_core::snap::PointerOffset;
 use dodo_core::{
-    Aabb, BoxMode, Camera2D, Camera3D, Command, DimensionKind, Document, Editor, EntityId, Geometry, LayerId, Mesh,
-    PolyVertex, Seg, Similarity, SnapHit, SnapKind, SnapQuery, SnapSettings, Vec2, dwg_io, dxf_io, edit, extrude,
+    Aabb, BoxMode, CadError, Camera2D, Camera3D, Command, DimensionKind, Document, Editor, EntityId, Geometry, LayerId,
+    Mesh, PolyVertex, Seg, Similarity, SnapHit, SnapKind, SnapQuery, SnapSettings, Vec2, dwg_io, dxf_io, edit, extrude,
     json_io,
     pdf_io::{self, PdfOptions, PdfOrientation, PdfScope},
     sample, stl,
 };
 use dodo_render::{Cursor, Frame, Loupe, Overlay, PdfCaptureOverlay, Scene2D, Scene3D, SelectionBox};
-use serde::{Deserialize, Deserializer};
+use glam::DVec3;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod actions;
@@ -259,7 +262,40 @@ struct Haptic {
 /// 돌출 결과. 실패도 결과이므로 같은 입력으로 다시 계산하지 않는다.
 struct Solid {
     revision: u64,
-    result: Result<Mesh, ApiError>,
+    result: Result<Model, ApiError>,
+}
+
+/// 메시와, 만들 때 한 번만 재는 값. HUD 조회와 시점 변경은 메시를 다시 순회하지 않는다.
+struct Model {
+    mesh: Mesh,
+    bounds: (DVec3, DVec3),
+    summary: SolidSummary,
+}
+
+/// HUD의 `solidSummary`. 치수는 월드 축 기준이다.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SolidSummary {
+    width_mm: f64,
+    depth_mm: f64,
+    height_mm: f64,
+    volume_mm3: f64,
+    triangle_count: usize,
+}
+
+impl Model {
+    fn new(mesh: Mesh, volume_mm3: f64) -> Self {
+        let bounds = mesh.bounds().unwrap_or_default();
+        let size = bounds.1 - bounds.0;
+        let summary = SolidSummary {
+            width_mm: size.x,
+            depth_mm: size.y,
+            height_mm: size.z,
+            volume_mm3,
+            triangle_count: mesh.triangles().len(),
+        };
+        Self { mesh, bounds, summary }
+    }
 }
 
 /// (문서, 이력 위치). 같으면 도면의 내용도 같다.
@@ -294,8 +330,11 @@ pub struct Session {
     density: f64,
     /// 상하 도구 막대가 표면 위에 겹치는지. 태블릿 3열 배치에서는 막대가 표면 밖에 있다.
     bars_overlay: bool,
+    /// 2D와 3D가 함께 쓰는 격자 표시. 문서가 아니라 화면 설정이라 도면을 바꿔도 유지한다.
+    show_grid: bool,
     fitted: bool,
     camera_3d: Option<Camera3D>,
+    view_preset: Option<dodo_core::ViewPreset>,
     /// 도면 전체의 돌출. 선택과 무관하다.
     whole_solid: Option<(DocumentKey, Solid)>,
     /// 전체가 유효한 단면이 아닐 때 선택만 돌출한 결과. `whole_solid`와 같은 문서에서만 쓴다.
@@ -328,8 +367,8 @@ pub struct Session {
     /// 문서를 통째로 바꿀 때마다 증가해 이전 문서의 이력 위치와 구분한다.
     document_serial: u64,
     revision: u64,
-    /// 레이어 목록이나 활성 레이어가 바뀔 때만 증가한다. 커서와 시점은 올리지 않는다.
-    layers_revision: u64,
+    /// (마지막으로 본 문서 상태, 리비전). 레이어와 객체 수는 이력을 거쳐야만 바뀌므로 문서 상태만 비교한다.
+    layers_seen: Cell<(DocumentKey, u64)>,
     counter: u64,
     now_ns: i64,
     last_height_ns: Option<i64>,
@@ -349,8 +388,10 @@ impl Session {
             viewport: Vec2::ZERO,
             density: if density.is_finite() && density > 0.0 { density } else { 1.0 },
             bars_overlay: true,
+            show_grid: true,
             fitted: false,
             camera_3d: None,
+            view_preset: None,
             whole_solid: None,
             selected_solid: None,
             #[cfg(test)]
@@ -376,7 +417,7 @@ impl Session {
             warnings: vec![],
             document_serial: 1,
             revision: 1,
-            layers_revision: 1,
+            layers_seen: Cell::new(((1, 0), 1)),
             counter: 0,
             now_ns: 0,
             last_height_ns: None,
@@ -392,8 +433,25 @@ impl Session {
     pub fn revision(&self) -> u64 {
         self.revision
     }
+    /// 레이어 목록이나 객체 수가 달라졌을 수 있을 때만 증가한다. 커서·선택·시점은 올리지 않는다.
     pub fn layers_revision(&self) -> u64 {
-        self.layers_revision
+        let (seen, revision) = self.layers_seen.get();
+        let key = self.document_key();
+        if key == seen {
+            return revision;
+        }
+        self.layers_seen.set((key, revision + 1));
+        revision + 1
+    }
+    /// 지금 모드에서 HUD가 보여 줄 모델의 번호. 모델이 없으면 `None`이다.
+    pub fn solid_revision(&self) -> Option<u64> {
+        self.computed_solid(SolidUse::Model).map(|s| s.revision)
+    }
+    /// 3D에서 문서가 바뀌었으면 HUD를 만들기 전에 모델을 맞춘다. 같은 문서면 비교만 한다.
+    pub fn sync_model(&mut self) {
+        if self.mode == Mode::Solid {
+            self.compute_solid(SolidUse::Model);
+        }
     }
     pub fn doc(&self) -> &Document {
         self.editor.doc()
@@ -423,17 +481,6 @@ impl Session {
         self.haptic = Some(Haptic { id, kind, time_ns: self.now_ns });
     }
 
-    /// 레이어를 바꿀 수 있는 편집을 실행하고, 실제로 달라졌을 때만 레이어 리비전을 올린다.
-    fn edit_layers<T>(&mut self, edit: impl FnOnce(&mut Editor) -> T) -> T {
-        let state = |e: &Editor| (e.doc().layers().to_vec(), e.doc().active_layer());
-        let before = state(&self.editor);
-        let result = edit(&mut self.editor);
-        if state(&self.editor) != before {
-            self.layers_revision += 1;
-        }
-        result
-    }
-
     /// 명령 결과를 HUD 오류·햅틱에 반영한다.
     pub fn finish(&mut self, result: ApiResult) -> ApiResult {
         match &result {
@@ -444,6 +491,8 @@ impl Session {
                 self.buzz("reject");
             }
         }
+        self.layers_revision();
+        self.sync_model();
         self.touch();
         result
     }
@@ -484,18 +533,30 @@ impl Session {
     fn fit(&mut self) {
         match self.mode {
             Mode::Plan => self.fit_plan(),
+            // 보던 방향은 유지하고 중심과 거리만 다시 맞춘다. 모델이 없으면 시점도 그대로 둔다.
             Mode::Solid => {
-                self.camera_3d = None;
-                self.ensure_camera_3d();
+                if let Ok(fitted) = self.fitted_camera_3d() {
+                    self.camera_3d = Some(match self.camera_3d {
+                        Some(c) => fitted.facing((c.yaw, c.pitch)),
+                        None => fitted,
+                    });
+                }
             }
+        }
+    }
+
+    /// 현재 모델을 등각으로 맞춘 시점.
+    fn fitted_camera_3d(&mut self) -> ApiResult<Camera3D> {
+        let aspect = self.aspect();
+        match &self.model().result {
+            Ok(m) => Ok(Camera3D::fit(m.bounds.0, m.bounds.1, aspect)),
+            Err(e) => Err(e.clone()),
         }
     }
 
     fn ensure_camera_3d(&mut self) {
         if self.camera_3d.is_none() {
-            let aspect = self.aspect();
-            let bounds = self.model().result.as_ref().ok().and_then(Mesh::bounds);
-            self.camera_3d = bounds.map(|(lo, hi)| Camera3D::fit(lo, hi, aspect));
+            self.camera_3d = self.fitted_camera_3d().ok();
         }
     }
 
@@ -545,7 +606,12 @@ impl Session {
             None => self.extrude_calls.whole += 1,
             Some(_) => self.extrude_calls.selection += 1,
         }
-        let result = extrude::extrude_document(self.editor.doc(), only).map_err(ApiError::from);
+        // 모델은 게시하기 전에도 만들므로, 여기서 멈춰도 세션과 렌더 스레드는 살아 있어야 한다.
+        let doc = self.editor.doc();
+        let result = catch_unwind(AssertUnwindSafe(|| extrude::measured_document(doc, only)))
+            .unwrap_or_else(|_| Err(CadError::InvalidProfile("단면을 돌출하지 못했습니다".into())))
+            .map(|(mesh, volume)| Model::new(mesh, volume))
+            .map_err(ApiError::from);
         Solid { revision: self.next_id(), result }
     }
 
@@ -584,23 +650,24 @@ impl Session {
                     profile: self
                         .computed_solid(SolidUse::PlanFill)
                         .filter(|_| fills)
-                        .and_then(|s| s.result.as_ref().ok()),
-                    show_grid: true,
+                        .and_then(|s| s.result.as_ref().ok())
+                        .map(|m| &m.mesh),
+                    show_grid: self.show_grid,
                     density: self.density,
                 }))
             }
             Mode::Solid => {
                 self.ensure_camera_3d();
                 let camera = self.camera_3d;
-                let (density, grid_step_mm) = (self.density, self.doc().grid_step_mm());
+                let (density, grid_step_mm, show_grid) = (self.density, self.doc().grid_step_mm(), self.show_grid);
                 let solid = self.model();
                 match (&solid.result, camera) {
-                    (Ok(mesh), Some(camera)) => draw(&Frame::Solid(Scene3D {
-                        mesh,
+                    (Ok(model), Some(camera)) => draw(&Frame::Solid(Scene3D {
+                        mesh: &model.mesh,
                         mesh_revision: solid.revision,
                         camera,
                         grid_step_mm,
-                        show_grid: true,
+                        show_grid,
                         density,
                     })),
                     _ => draw(&Frame::Empty),
@@ -703,14 +770,16 @@ impl Session {
     pub fn undo(&mut self) -> ApiResult {
         self.reset_command();
         self.last_height_ns = None;
-        self.edit_layers(Editor::undo);
+        self.editor.undo();
+        self.layers_revision();
         Ok(())
     }
 
     pub fn redo(&mut self) -> ApiResult {
         self.reset_command();
         self.last_height_ns = None;
-        self.edit_layers(Editor::redo);
+        self.editor.redo();
+        self.layers_revision();
         Ok(())
     }
 
@@ -730,7 +799,8 @@ impl Session {
             }
         };
         let before = self.editor.history().position();
-        self.edit_layers(|e| e.execute(command))?;
+        self.editor.execute(command)?;
+        self.layers_revision();
         self.reset_command();
         Ok(self.editor.history().position() != before)
     }
@@ -738,8 +808,8 @@ impl Session {
     /// 새 레이어를 만들고 활성화한다.
     pub fn add_layer(&mut self, name: &str, color_hex: &str) -> ApiResult<bool> {
         parse_hex(color_hex).ok_or_else(|| ApiError::field("colorHex", "색상은 #RRGGBB 형식이어야 합니다"))?;
-        self.edit_layers(|e| e.add_layer(name, color_hex))
-            .map_err(|e| ApiError { field: Some("name".into()), ..e.into() })?;
+        self.editor.add_layer(name, color_hex).map_err(|e| ApiError { field: Some("name".into()), ..e.into() })?;
+        self.layers_revision();
         self.reset_command();
         self.buzz("confirm");
         Ok(true)
@@ -748,8 +818,8 @@ impl Session {
     /// 레이어를 지우고 소속 형상을 남은 레이어로 옮긴다.
     pub fn delete_layer(&mut self, id: i64) -> ApiResult<bool> {
         let layer = layer_id(id)?;
-        self.edit_layers(|e| e.delete_layer(layer))
-            .map_err(|e| ApiError { field: Some("layerId".into()), ..e.into() })?;
+        self.editor.delete_layer(layer).map_err(|e| ApiError { field: Some("layerId".into()), ..e.into() })?;
+        self.layers_revision();
         self.reset_command();
         self.buzz("delete");
         Ok(true)
@@ -814,10 +884,11 @@ impl Session {
     fn open(&mut self, doc: Document, keep_camera: bool) {
         self.editor = Editor::new(doc);
         self.document_serial += 1;
-        self.layers_revision += 1;
+        self.layers_revision();
         self.reset_command();
         self.pdf = PdfCapture::default();
         self.camera_3d = None;
+        self.view_preset = None;
         self.whole_solid = None;
         self.selected_solid = None;
         self.last_height_ns = None;
@@ -853,7 +924,7 @@ impl Session {
         Ok(bytes)
     }
     pub fn export_stl(&mut self) -> ApiResult<Vec<u8>> {
-        let bytes = self.model().result.as_ref().map(stl::to_binary).map_err(Clone::clone)?;
+        let bytes = self.model().result.as_ref().map(|m| stl::to_binary(&m.mesh)).map_err(Clone::clone)?;
         self.warnings = vec!["STL에는 단위 정보가 없습니다. 좌표는 mm입니다".into()];
         Ok(bytes)
     }
@@ -1017,6 +1088,9 @@ impl Session {
     fn orbit_px(&mut self, delta: Vec2) {
         if let Some(c) = &mut self.camera_3d {
             let d = delta / self.density;
+            if delta != Vec2::ZERO {
+                self.view_preset = None;
+            }
             c.orbit(-d.x * 0.012, d.y * 0.01);
         }
     }
@@ -1177,7 +1251,10 @@ impl Session {
                     c.pan_px(m - mid, viewport.y);
                     c.zoom(factor);
                     let twist = norm_angle(a - angle + std::f64::consts::PI) - std::f64::consts::PI;
-                    c.orbit(twist, 0.0);
+                    if twist != 0.0 {
+                        self.view_preset = None;
+                        c.orbit(twist, 0.0);
+                    }
                 }
             }
         }
@@ -1889,6 +1966,13 @@ impl Session {
             "dimension": dimension,
             "heightMm": self.doc().height_mm(),
             "gridStepMm": self.doc().grid_step_mm(),
+            "showGrid": self.show_grid,
+            "viewPreset": dodo_core::ViewPreset::ALL.iter()
+                .find_map(|&(preset, name)| (Some(preset) == self.view_preset).then_some(name)),
+            "solidSummary": self
+                .computed_solid(SolidUse::Model)
+                .and_then(|s| s.result.as_ref().ok())
+                .map(|m| m.summary),
             "textPrompt": self.text_prompt.map(|p| {
                 json!({"x": p.x, "y": p.y, "defaultHeightMm": DEFAULT_TEXT_HEIGHT_MM})
             }),
@@ -1923,12 +2007,20 @@ impl Session {
     }
 
     pub fn layers(&self) -> Value {
+        let mut counts = HashMap::<LayerId, usize>::new();
+        for e in self.doc().entities() {
+            *counts.entry(e.layer).or_default() += 1;
+        }
         let layers: Vec<_> = self
             .doc()
             .layers()
             .iter()
             .map(|l| {
-                json!({"id": l.id, "name": l.name, "color": l.color_hex(), "visible": l.visible, "locked": l.locked})
+                json!({
+                    "id": l.id, "name": l.name, "color": l.color_hex(), "visible": l.visible, "locked": l.locked,
+                    "lineType": l.line_type.name(), "extrudable": l.extrudable,
+                    "entityCount": counts.get(&l.id).copied().unwrap_or(0),
+                })
             })
             .collect();
         json!({"activeId": self.doc().active_layer(), "layers": layers})

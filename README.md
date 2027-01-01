@@ -12,18 +12,29 @@ Android용 모바일 CAD 앱입니다. mm 단위 2D 정밀 제도가 기본이�
 
 | 항목 | 상태 |
 |---|---|
-| Rust 커널·렌더러·브리지 | ✅ macOS에서 `cargo test --workspace` **272 / 272 통과** (v0.9.0, 외부 DWG 표본 폴더가 필요한 1개는 제외, `-D warnings`와 `cargo clippy --all-targets` 경고 0건, `cargo fmt --check` 통과) |
+| Rust 커널·렌더러·브리지 | ✅ macOS에서 `cargo test --workspace` **301 / 301 통과** (v0.10.0, 외부 DWG 표본 폴더가 필요한 1개는 제외, `-D warnings`와 `cargo clippy --all-targets` 경고 0건, `cargo fmt --check` 통과) |
 | Android 네이티브 라이브러리 (`.so`) | ✅ `scripts/build-android-rust.sh`로 `arm64-v8a` / `x86_64` ELF 빌드 완료 (오류·경고 0건) |
 | Debug APK (`:app:assembleDebug`) | ✅ `android/app/build/outputs/apk/debug/app-debug.apk` 빌드 성공 (`compileSdk 37.1`) |
-| 단위 테스트 (`:app:testDebugUnitTest`) | ✅ **108 / 108 통과** (v0.9.0) |
+| 단위 테스트 (`:app:testDebugUnitTest`) | ✅ **121 / 121 통과** (v0.10.0) |
 | Lint (`:app:lintDebug`) | ✅ **오류 0건, 경고 0건** (`No issues found.`) |
-| 계측 테스트 (`:app:connectedDebugAndroidTest`) | v0.9.0은 **미실행**(`:app:assembleDebugAndroidTest` 컴파일만 확인). v0.8.0에서 6 / 6 통과 (`dodocad_arm64` API 37.0, JNI 29개 등록 · `nativeExecuteAction` 왕복 · 자동 저장 복구 포함) |
-| 에뮬레이터 실실행 (폰 · 태블릿 · DWG 외부 열기 · 설정) | v0.9.0은 **미확인**. v0.8.0의 속성 시트 · 배열 창 · 3탭 인스펙터 · 손상 복구 안내 확인. v0.7.0 퀵 옵션 칩과 TalkBack 음성, 320/360dp 폭, 낮은 가로 화면은 **미확인**. 나머지는 v0.5에서 확인: Vulkan 구동, 콜드/웜 `ACTION_VIEW` 열기, `SettingsDialog`, 시스템 설정 왕복, 회전 오류 0건 |
+| 계측 테스트 (`:app:connectedDebugAndroidTest`) | ✅ **7 / 7 통과** (v0.10.0, `dodocad_tablet_arm64` API 37.0, JNI 29개 등록 · V10 신규 액션 7종 왕복 · 자동 저장 복구 포함) |
+| 에뮬레이터 실실행 (폰 · 태블릿 · DWG 외부 열기 · 설정) | ✅ v0.10.0 태블릿 2D 레이어 개수·선종·편집 버튼 및 3D 솔리드 치수·체적 카드·시점 칩(`dodocad_tablet_arm64` Vulkan `1760×1440`, 오류 0건) 확인; v0.9.0 모따기 안내(`dodocad_arm64`) 확인 |
 | PDF 벡터 인쇄 출력 & 로고 시각 검증 | ✅ macOS Quartz 렌더링 확인 (`docs/renders/bracket_01_pdf_page.png`, `docs/renders/dodocad_logo_preview.png`) |
 | 실기기 전용 항목 (물리 S-Pen 배럴/필압 · 실제 트랙패드 · DeX · 폴더블 · 60fps 측정 · 구형 GLES 실기기) | **미검증** (에뮬레이터만 확인) |
 
+### v0.10 추가 기능
+앱의 `versionName`은 아직 올리지 않았습니다. v0.10은 이번 변경의 구분명입니다.
+
+- **결합(`J`)**: 끝점이 0.0001mm 안에서 맞닿은 열린 선·호·폴리선을 가장 적은 수의 폴리선으로 잇습니다. 갈라지는 곳이 있으면 경로를 나누고, 고리는 닫힌 폴리선이 됩니다. 레이어와 보조선 여부는 이어진 객체 중 ID가 가장 작은 것을 따릅니다([topology.rs](crates/dodo-core/src/edit/topology.rs)).
+- **분해(`X`)**: 사각형과 폴리선을 구간마다 선과 호로 나눕니다. 결합과 분해는 결과를 새로 선택하고, 실행 취소와 다시 실행은 선택까지 되돌립니다.
+- **원호·폴리선 속성**: 호의 반지름·시작각·회전각을 중심을 고정한 채 고칩니다. 음수 회전각은 시계 방향으로 그린 뒤 반시계 기준으로 표시합니다. 폴리선은 `닫힌 윤곽` 스위치로 여닫으며, 열어도 닫는 구간의 호를 기억합니다.
+- **레이어 편집**: 이름·색·선종·돌출 포함을 한 번에 바꿉니다. 목록에는 객체 수와 선종을 함께 보입니다([LayerSheet.kt](android/app/src/main/java/com/dodocad/app/ui/components/LayerSheet.kt)).
+- **격자 표시**: 상단 스냅 메뉴와 앱 설정에서 2D·3D 격자를 함께 켜고 끕니다. 간격과 그리드 스냅(`G`)은 그대로입니다.
+- **3D 시점과 요약**: `등각 / 평면 / 정면 / 측면` 칩과, 가로·세로·높이·체적·삼각형 수를 보이는 카드를 더했습니다. 맞춤은 보던 방향을 유지합니다. 평면·정면·측면은 오빗 한계(5°~85°) 안의 근사 시점입니다([SolidHud.kt](android/app/src/main/java/com/dodocad/app/ui/components/SolidHud.kt)).
+- **게시 비용**: 레이어 목록은 문서나 이력 위치가 바뀔 때만 다시 세고 게시합니다. 이동·확대·선택 1,000회에는 0회입니다. 체적과 치수는 모델을 만들 때 한 번만 잽니다.
+- **JNI 계약 v1.5 유지 (총 29개)**: 새 명령 7종은 모두 `nativeExecuteAction`으로 보냅니다.
+
 ### v0.9 안정화
-앱의 `versionName`은 아직 올리지 않았습니다. v0.9는 이번 변경의 구분명입니다.
 
 - **한 외곽선의 모따기**: 모따기(`K`)도 모깎기처럼 사각형이나 폴리선의 이웃한 두 직선 변을 받습니다. 선택 순서와 관계없고, 곡선을 짚으면 옆의 직선으로 대신하지 않습니다. 0mm는 형상을 바꾸지 않습니다([edit.rs](crates/dodo-core/src/edit.rs)).
 - **모서리 미리보기**: 모깎기와 모따기는 첫 변을 민트 표식으로 남기고, 조준한 변과 이어질 호나 선을 확정 전에 보여 줍니다. 실행과 같은 계산을 씁니다.
@@ -157,7 +168,7 @@ SurfaceView ──────── ANativeWindow ────────▶ �
 - **캡 삼각분할**: lyon 대신 `spade`의 구속 들로네 분할을 씁니다. lyon은 y좌표가 같은 정점이 많으면(예: 볼트 홀 격자) T-접합을 만들어 메시가 수밀하지 않았습니다. 회귀 테스트는 `aligned_hole_grid_is_watertight`입니다.
 - **곡선 연산**: kurbo 없이 선분·호 해석식으로 처리합니다. 지원 형상이 모두 선분과 원호이기 때문입니다.
 - **유니폼 배치**: 그리드는 큰 좌표에서 정밀도를 지키도록 위상과 축 위치를 따로 받습니다. 2D 선분 인스턴스에는 miter 이음 벡터 두 개가 추가되어 56바이트입니다.
-- **HUD 확장 키**: `docRevision`, `name`, `pending`, `badge`, `measure`, `loupe`, `lastError.id`, `zoomPxPerMm`, `entityCount`, `selectionSummary`. 계약의 기존 키는 그대로입니다.
+- **HUD 확장 키**: `docRevision`, `name`, `pending`, `badge`, `measure`, `loupe`, `lastError.id`, `zoomPxPerMm`, `entityCount`, `selectionSummary`, `showGrid`, `solidSummary`. 레이어 응답에는 `lineType`, `extrudable`, `entityCount`를 더했습니다. 계약의 기존 키는 그대로입니다.
 - **레이어 속성**: `nativeToggleLayer`의 `property`에 `active`(현재 레이어 지정)를 더했습니다.
 - **오류 코드**: 계약에 문서 전용 코드가 없어 `.dodo.json` 오류도 `DXF_IO`로 알립니다.
 
@@ -254,6 +265,7 @@ Rust 의존성은 MIT 또는 Apache-2.0 계열이며, DWG를 읽는 `acadrust`�
 | `Ctrl/Meta+,` | 앱 설정 |
 | `L` `P` `C` `A` `R` `T` | 선, 폴리선, 원, 호, 사각형, 문자 |
 | `M` `S` `E` `K` | 이동, 배율, 연장(2D), 모따기(2D) |
+| `J` `X` | 폴리선 결합, 분해(2D, 가능한 선택일 때) |
 | `F` `G` `2` `3` | 맞춤, 그리드 스냅, 2D, 3D |
 | `Del` · `Backspace`, `Esc` | 삭제, 뒤로 |
 
@@ -269,7 +281,7 @@ Rust 의존성은 MIT 또는 Apache-2.0 계열이며, DWG를 읽는 `acadrust`�
 - **이력과 배열**: 실행 취소 200건, 배열 한 번에 추가 사본 500개가 상한입니다.
 - **옵셋**: 변이 사라질 만큼 큰 거리는 거부합니다.
 - **해치 윤곽**: 자동 3D 돌출 대상에서 제외합니다(기존 외곽선 중복 방지).
-- **그리드 표시 스위치**: 현재는 항상 표시되며 간격(`1 / 5 / 10 / 25 / 50 mm`)을 선택할 수 있습니다.
+- **결합**: 끝점만 비교합니다. 중간에서 교차하는 선은 나누거나 잇지 않습니다.
 
 ## 오류 복구
 

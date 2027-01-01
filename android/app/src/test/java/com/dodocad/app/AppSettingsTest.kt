@@ -10,6 +10,8 @@ import com.dodocad.app.viewmodel.AppSettingsStore
 import com.dodocad.app.viewmodel.PdfColorMode
 import com.dodocad.app.viewmodel.PdfExportScope
 import com.dodocad.app.viewmodel.PdfOrientation
+import com.dodocad.app.viewmodel.gridAction
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,9 +32,20 @@ class AppSettingsTest {
         pdfOrientation = PdfOrientation.Portrait,
         pdfShowFrame = false,
         pdfColorMode = PdfColorMode.Monochrome,
+        showGrid = false,
     )
 
     private fun load(vararg stored: Pair<String, Any>) = AppSettingsStore(FakePreferences(stored.toMap())).load()
+
+    @Test
+    fun sessionGridActionUsesSavedVisibilityIndependentlyOfSnaps() {
+        for (visible in listOf(false, true)) {
+            val settings = load("showGrid" to visible).withSnap(SnapKind.Grid, !visible)
+            val action = JSONObject(settings.gridAction())
+            assertEquals("setGridVisible", action.getString("action"))
+            assertEquals(visible, action.getBoolean("visible"))
+        }
+    }
 
     @Test
     fun defaultsMatchTheSpecification() {
@@ -46,7 +59,22 @@ class AppSettingsTest {
         )
         assertTrue(s.haptics && !s.penOnly && s.launchMotion && s.autosaveEnabled)
         assertEquals(listOf("all", "auto", "color"), listOf(s.pdfScope.id, s.pdfOrientation.id, s.pdfColorMode.id))
-        assertTrue(s.pdfShowFrame)
+        assertTrue(s.pdfShowFrame && s.showGrid)
+    }
+
+    /** v0.9까지의 저장소와 13개짜리 초안에는 격자 표시가 없다. */
+    @Test
+    fun gridVisibilityIsOptionalInOldData() {
+        val preferences = FakePreferences(emptyMap())
+        AppSettingsStore(preferences).save(changed)
+        assertEquals(false, preferences.all["showGrid"])
+        val old = preferences.all.filterKeys { it != "showGrid" }.mapValues { it.value!! }
+        assertEquals(changed.copy(showGrid = true), AppSettingsStore(FakePreferences(old)).load())
+        assertTrue(load("showGrid" to "false").showGrid)
+        val saved = with(DraftSaver) { SaverScope { true }.save(changed) } as List<*>
+        assertEquals(14, saved.size)
+        assertEquals(false, saved[13])
+        assertEquals(changed.copy(showGrid = true), DraftSaver.restore(checkNotNull(saved.take(13).map { it!! })))
     }
 
     /** PDF 항목이 없던 저장소는 다른 값을 지킨 채 PDF 기본값으로 읽는다. */
@@ -123,7 +151,7 @@ class AppSettingsTest {
             val expected = saved.take(length) + tail.drop(length).map { checkNotNull(it) }
             assertEquals("$length", restore(expected), restore(saved.take(length)))
         }
-        val wrong = listOf<Any>("10", 3, 7.5, Double.NaN, 9, "참", 1, 0.0, "거짓", "page", 4, "예", "sepia")
+        val wrong = listOf<Any>("10", 3, 7.5, Double.NaN, 9, "참", 1, 0.0, "거짓", "page", 4, "예", "sepia", "끔")
         assertEquals(AppSettings(), restore(wrong))
         for (i in saved.indices) {
             val one = restore(saved.toMutableList().also { it[i] = wrong[i] })

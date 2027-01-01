@@ -19,7 +19,7 @@ pub mod select;
 pub mod snap;
 pub mod stl;
 
-pub use camera::{Camera2D, Camera3D};
+pub use camera::{Camera2D, Camera3D, ViewPreset};
 pub use document::{Document, Layer, LineType};
 pub use edit::{Command, Editor};
 pub use entity::{DimensionKind, Entity, Geometry, PolyVertex};

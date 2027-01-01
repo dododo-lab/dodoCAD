@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -72,6 +73,7 @@ class TopBarActions(
     val redo: () -> Unit,
     val setSnap: (SnapKind, Boolean) -> Unit,
     val setGridStep: (Double) -> Unit,
+    val setGridVisible: (Boolean) -> Unit,
     val toggleLayers: () -> Unit,
     val toggleInspector: () -> Unit,
     val setHaptics: (Boolean) -> Unit,
@@ -128,7 +130,7 @@ fun TopCadBar(
             BarButton(CadIcons.Redo, R.string.redo, enabled = state.hud.canRedo, onClick = actions.redo)
         }
         if (layout.isTablet) PenOnlyToggle(state.settings.penOnly, actions.setPenOnly)
-        SnapMenu(state, actions.setSnap, actions.setGridStep)
+        SnapMenu(state, actions)
         if (layout.isTablet) {
             val open = state.panel != CadPanel.None
             val status = stringResource(if (open) R.string.state_expanded else R.string.state_collapsed)
@@ -264,26 +266,45 @@ private fun FileMenu(state: CadUiState, narrow: Boolean, actions: TopBarActions,
     }
 }
 
+/** 격자 표시와 간격은 두 모드가 함께 쓰고, 객체 스냅은 2D에서만 고른다. */
 @Composable
-private fun SnapMenu(state: CadUiState, onChange: (SnapKind, Boolean) -> Unit, onGridStep: (Double) -> Unit) {
+private fun SnapMenu(state: CadUiState, actions: TopBarActions) {
     var open by remember { mutableStateOf(false) }
+    val solid = state.hud.solid
     Box {
         BarButton(
             CadIcons.Snap,
-            R.string.snap_settings,
-            enabled = !state.hud.solid,
-            active = state.hud.enabledSnaps.isNotEmpty() && !state.hud.solid,
+            if (solid) R.string.grid_settings else R.string.snap_settings,
+            active = state.hud.enabledSnaps.isNotEmpty() && !solid,
         ) { open = true }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            GridStepChips(state.hud.gridStepMm, onGridStep)
-            HorizontalDivider()
-            for (kind in SnapKind.entries) {
-                CheckRow(stringResource(kind.label), kind in state.hud.enabledSnaps, Color(kind.color)) {
-                    onChange(kind, it)
+            GridVisibleRow(state.hud.showGrid, actions.setGridVisible)
+            GridStepChips(state.hud.gridStepMm, actions.setGridStep)
+            if (!solid) {
+                HorizontalDivider()
+                for (kind in SnapKind.entries) {
+                    CheckRow(stringResource(kind.label), kind in state.hud.enabledSnaps, Color(kind.color)) {
+                        actions.setSnap(kind, it)
+                    }
                 }
             }
         }
     }
+}
+
+/** 숨겨도 간격과 그리드 스냅은 그대로다. */
+@Composable
+private fun GridVisibleRow(visible: Boolean, onChange: (Boolean) -> Unit) = Row(
+    modifier = Modifier
+        .widthIn(min = 200.dp)
+        .fillMaxWidth()
+        .height(48.dp)
+        .toggleable(value = visible, role = Role.Switch, onValueChange = onChange)
+        .padding(horizontal = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Text(stringResource(R.string.grid_visible), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+    Switch(checked = visible, onCheckedChange = null)
 }
 
 /** 스냅과 2D·3D 격자가 함께 쓰는 간격. 그리드 스냅을 켜고 끄는 것과는 독립이다. */

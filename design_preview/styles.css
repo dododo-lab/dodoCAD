@@ -321,3 +321,44 @@ main{position:relative}
 @container canvas (max-width:460px){
  #view.cornerMode #hint{display:block;font-size:13px;padding:6px 8px;left:8px;top:8px}
 }
+
+/* V10 · 캔버스 크기를 기준으로 3D 조작 영역을 분리한다. */
+#view:has(#views:not([hidden])) #hint{display:none}
+#view:has(#views:not([hidden])) #rail{top:10px;right:10px;bottom:auto;transform:none}
+#solidInfo,#views{position:absolute;background:#162630f2;border:1px solid #385364;border-radius:14px;box-shadow:0 4px 16px #02081040}
+#solidInfo{left:10px;top:10px;max-width:calc(100% - 84px);display:grid;gap:4px;padding:10px 13px;color:#bcd0e0;font-size:13px;pointer-events:none;overflow-wrap:anywhere}
+#solidInfo b{color:var(--accent);font:600 16px ui-monospace,monospace}
+#views{bottom:80px;left:50%;transform:translateX(-50%);padding:3px}
+#views button{min-width:54px}
+#views .active{box-shadow:inset 0 0 0 1px #3a847f}
+#view #height{left:50%;transform:translateX(-50%);max-width:96%;bottom:10px}
+#height input{min-width:0;height:48px}
+#view.short3 #views{bottom:6px;left:8px;transform:none}
+#view.short3 #height{bottom:6px;right:8px;left:auto;transform:none;width:min(46%,320px)}
+#view.short3 #solidInfo{font-size:12px;padding:6px 10px}
+@container canvas (width < 510px){
+ #view.short3 #views{left:50%;transform:translateX(-50%);bottom:66px}
+ #view.short3 #height{width:94%;right:3%}
+ #solidInfo{font-size:12px;padding:8px}
+ #solidInfo b{font-size:14px}
+}
+.layer .name{flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;min-width:0}
+.layer small{color:#a8bfce;font-weight:400}
+aside .layer{display:grid;grid-template-columns:repeat(4,minmax(48px,1fr));gap:0;padding:4px}
+.layer i{grid-area:1/1;align-self:center;margin-left:6px}
+.layer .name{grid-area:1/1/2/5;padding-left:26px}
+.layer i{z-index:1;pointer-events:none}
+.layer button:nth-child(5){color:#71ceff}
+#inputs select{height:48px;border:1px solid #52667b;border-radius:9px;background:#0f141b;color:#eef5ff;padding:8px;font:16px system-ui}
+#inputs .switch{display:flex;min-height:48px;gap:12px}
+#inputs .switch input{padding:0;border:0}
+.properties .examples{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;border-top:1px solid #375062;padding-top:12px;margin-top:4px}
+.examples small{grid-column:1/-1}
+.examples button{flex-direction:column;gap:5px;background:#101c28;padding:10px 2px;min-height:68px}
+.examples .active{outline:1px solid var(--accent);background:#163c40}
+.properties .detailView{width:100%;height:120px;border:1px solid #344a5c;border-radius:12px;fill:none;background-color:#0f141b;background-image:linear-gradient(#20303e77 1px,transparent 1px),linear-gradient(90deg,#20303e77 1px,transparent 1px);background-size:16px 16px}
+.shapeActions{display:grid;grid-template-columns:1.45fr 1fr;gap:6px}
+.shapeActions button{color:var(--accent);border:1px solid #457877}
+.shapeActions kbd{border:1px solid #557481;color:#dceafa;padding:1px 5px;border-radius:4px}
+.properties{container:props / inline-size}
+@container props (width < 246px){.shapeActions{grid-template-columns:1fr}}

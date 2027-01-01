@@ -19,6 +19,8 @@ sealed interface CadShortcut {
     data object ToggleGridSnap : CadShortcut
     data object Settings : CadShortcut
     data object SelectAll : CadShortcut
+    data object Join : CadShortcut
+    data object Explode : CadShortcut
     data class Solid(val solid: Boolean) : CadShortcut
     data class Tool(val tab: ToolTab, val tool: CadTool) : CadShortcut
 
@@ -60,6 +62,8 @@ object CadKeyboardShortcuts {
         KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.KEYCODE_DEL -> CadShortcut.Delete
         KeyEvent.KEYCODE_F -> CadShortcut.Fit
         KeyEvent.KEYCODE_G -> CadShortcut.ToggleGridSnap
+        KeyEvent.KEYCODE_J -> CadShortcut.Join
+        KeyEvent.KEYCODE_X -> CadShortcut.Explode
         KeyEvent.KEYCODE_2 -> CadShortcut.Solid(false)
         KeyEvent.KEYCODE_3 -> CadShortcut.Solid(true)
         KeyEvent.KEYCODE_L -> CadShortcut.Tool(ToolTab.Draw, CadTool.Line)
@@ -105,6 +109,8 @@ object CadKeyboardShortcuts {
             is CadShortcut.Solid -> shortcut.solid != hud.solid
             is CadShortcut.Keypad -> state.panel == CadPanel.Keypad
             CadShortcut.SelectAll -> !hud.solid && !state.acting
+            CadShortcut.Join -> state.canJoin
+            CadShortcut.Explode -> state.canExplode
 
             // 연장과 모따기는 2D 전용이다. 이전부터 있던 도구는 2D로 돌아가며 시작한다.
             is CadShortcut.Tool -> !hud.solid || shortcut.tool !in PLAN_ONLY
@@ -140,6 +146,8 @@ fun CadViewModel.onShortcutKey(event: KeyEvent, accept: (CadShortcut) -> Boolean
         is CadShortcut.Solid -> setSolid(shortcut.solid)
         is CadShortcut.Keypad -> pressKeypad(shortcut.key)
         CadShortcut.SelectAll -> selectAll()
+        CadShortcut.Join -> joinSelection()
+        CadShortcut.Explode -> explodeSelection()
         is CadShortcut.Tool -> guardDraft {
             selectTab(shortcut.tab)
             selectTool(shortcut.tool)

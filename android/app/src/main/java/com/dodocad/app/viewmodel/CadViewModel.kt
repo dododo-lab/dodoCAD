@@ -24,9 +24,11 @@ import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.CadTouchEvent
 import com.dodocad.app.bridge.DimensionField
 import com.dodocad.app.bridge.HudState
+import com.dodocad.app.bridge.LayerLineType
 import com.dodocad.app.bridge.LayerProperty
 import com.dodocad.app.bridge.LayerState
 import com.dodocad.app.bridge.SnapKind
+import com.dodocad.app.bridge.ViewPreset
 import com.dodocad.app.ui.components.KeypadState
 import com.dodocad.app.ui.layout.WindowLayout
 import java.io.ByteArrayOutputStream
@@ -86,6 +88,58 @@ enum class ExportKind(val mime: String, val extension: String) {
         if (title.endsWith(extension, ignoreCase = true)) title else title + extension
 }
 
+/** 열려 있는 레이어 창. 회전하거나 패널이 닫혀도 대상과 단축키 차단이 함께 남도록 상태로 둔다. */
+sealed interface LayerDialog {
+    data object None : LayerDialog
+    data object Add : LayerDialog
+    data class Edit(val layerId: Long) : LayerDialog
+    data class Delete(val layerId: Long) : LayerDialog
+
+    /** 대상이 아직 있어 창을 보일 수 있는지. */
+    fun fits(layers: LayerState): Boolean = when (this) {
+        None, Add -> true
+        is Edit -> layers.layers.any { it.id == layerId && it.editable }
+        is Delete -> layers.layers.any { it.id == layerId } && layers.deletionTarget(layerId) != null
+    }
+
+    fun save(): String? = when (this) {
+        None -> null
+        Add -> "add"
+        is Edit -> "edit:$layerId"
+        is Delete -> "delete:$layerId"
+    }
+
+    companion object {
+        /** 읽을 수 없으면 닫힌 상태다. */
+        fun restore(saved: String?): LayerDialog {
+            if (saved == "add") return Add
+            val id = saved?.substringAfter(':', "")?.toLongOrNull() ?: return None
+            return when (saved.substringBefore(':')) {
+                "edit" -> Edit(id)
+                "delete" -> Delete(id)
+                else -> None
+            }
+        }
+    }
+}
+
+/**
+ * 결합이나 분해의 결과. 네이티브는 바뀌었는지만 알리므로 앞뒤 HUD의 개수로 센다.
+ *
+ * @property sources 새 객체로 바뀐 원본 수.
+ * @property results 새로 생겨 선택된 수.
+ * @property skipped 선택했지만 그대로 남은 수.
+ */
+data class RebuildResult(val sources: Int, val results: Int, val skipped: Int) {
+    companion object {
+        fun of(before: HudState, after: HudState): RebuildResult {
+            val results = after.selection.size
+            val sources = (before.entityCount - after.entityCount + results).coerceIn(0, before.selection.size)
+            return RebuildResult(sources, results, before.selection.size - sources)
+        }
+    }
+}
+
 /** 현재 도면을 바꾸는 요청. 메뉴·파일 선택기·외부 앱이 같은 확인 절차를 거친다. */
 private sealed interface Replacement {
     data object New : Replacement
@@ -133,6 +187,8 @@ data class CadUiState(
     val confirmingDraft: Boolean = false,
     val arrayOpen: Boolean = false,
     val arrayError: CadError? = null,
+    val layerDialog: LayerDialog = LayerDialog.None,
+    val layerError: CadError? = null,
     /** '자세히'로 연 경고 목록. 비어 있으면 닫힌 상태다. */
     val details: List<String> = emptyList(),
     val failed: Boolean = false,
@@ -141,10 +197,16 @@ data class CadUiState(
 
     /** 도면을 가리는 대화상자가 하나라도 열려 있는지. 열린 동안에는 키와 뒤로 가기를 도면에 전달하지 않는다. */
     val modalOpen: Boolean
-        get() = settingsOpen || confirmingDiscard || confirmingDraft || arrayOpen || hud.textPrompt != null || detailsOpen
+        get() = settingsOpen || confirmingDiscard || confirmingDraft || arrayOpen || hud.textPrompt != null ||
+            detailsOpen || layerDialog != LayerDialog.None
 
     /** 적용하지 않은 치수가 있는지. 있는 동안에는 속성 패널을 떠나기 전에 확인을 받는다. */
     val draftDirty: Boolean get() = propertyDraft?.dirty == true
+
+    /** 버튼과 단축키가 함께 쓰는 결합·분해의 조건. 적용하지 않은 치수가 있으면 먼저 처리하게 한다. */
+    val canJoin: Boolean get() = canRebuild && hud.selectionSummary?.canJoin == true
+    val canExplode: Boolean get() = canRebuild && hud.selectionSummary?.canExplode == true
+    private val canRebuild: Boolean get() = !hud.solid && !acting && !draftDirty
 
     val dirty: Boolean get() = savedRevision.isNotEmpty() && hud.docRevision != savedRevision
 
@@ -173,9 +235,13 @@ data class CadUiState(
         val entity = next.selectionSummary?.entity
         // 고른 객체나 그 치수가 바뀌었으면 이전 값에서 시작한 초안은 쓸 수 없다.
         val draft = propertyDraft?.takeIf { it.entity == entity }
+        // 대상이 사라진 레이어 창은 닫고 목록으로 돌아간다. 목록을 아직 받지 못했으면 기다린다.
+        val dialog = if (change.layers == null || layerDialog.fits(change.layers)) layerDialog else LayerDialog.None
         val updated = copy(
             hud = next,
             layers = change.layers ?: layers,
+            layerDialog = dialog,
+            layerError = layerError.takeIf { dialog == layerDialog },
             // 자리가 바뀌거나 사라지면 이전 문자의 오류를 남기지 않는다.
             textError = textError.takeIf { next.textPrompt == hud.textPrompt },
             pdfOptions = pdfOptions.takeUnless { hud.capturingPdf && !next.capturingPdf },
@@ -197,6 +263,9 @@ data class CadUiState(
     }
 
     fun discardDraft(): CadUiState = copy(propertyDraft = null, propertyError = null, confirmingDraft = false)
+
+    /** 창을 바꾸면 이전 창에서 거부된 이유는 남기지 않는다. */
+    fun withLayerDialog(next: LayerDialog): CadUiState = copy(layerDialog = next, layerError = null)
 
     fun beginPdfArea(): CadUiState = copy(pdfOptions = PdfQuickOptions.of(settings))
 
@@ -264,6 +333,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
             settings = settingsStore.load(),
             settingsOpen = saved[KEY_SETTINGS_OPEN] ?: false,
             details = saved.get<ArrayList<String>>(KEY_DETAILS).orEmpty(),
+            layerDialog = LayerDialog.restore(saved[KEY_LAYER_DIALOG]),
             failed = bridge == null,
         ),
     )
@@ -413,6 +483,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         val change = nativeState.read(native.hudJson(), native.layersJson()) ?: return false
         val previous = mutableState.value
         mutableState.update { it.receive(change).copy(tab = change.hud?.let { hud -> nextTab(it, hud) } ?: it.tab) }
+        if (previous.layerDialog != mutableState.value.layerDialog) saved[KEY_LAYER_DIALOG] = null
         // 레이어만 바뀌었으면 HUD의 알림은 이미 처리했다.
         val hud = change.hud ?: return true
 
@@ -577,12 +648,34 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         }
     }
 
-    fun deleteLayer(layerId: Long) {
-        val native = bridge ?: return
-        viewModelScope.launch {
-            withContext(commands) { native.deleteLayer(layerId) }
-            requestFrames()
-        }
+    fun openLayerDialog(dialog: LayerDialog) {
+        val s = mutableState.value
+        if (!s.opening && dialog.fits(s.layers)) showLayerDialog(dialog)
+    }
+
+    fun closeLayerDialog() = showLayerDialog(LayerDialog.None)
+
+    fun clearLayerError() = mutableState.update { it.copy(layerError = null) }
+
+    private fun showLayerDialog(dialog: LayerDialog) {
+        saved[KEY_LAYER_DIALOG] = dialog.save()
+        mutableState.update { it.withLayerDialog(dialog) }
+    }
+
+    fun addLayer(name: String, colorHex: String) = layerRequest { addLayer(name, colorHex) }
+
+    fun deleteLayer(layerId: Long) = layerRequest { deleteLayer(layerId) }
+
+    /** 네 속성을 한 번에 바꾼다. 표시·잠금·순서와 그릴 레이어는 그대로다. */
+    fun updateLayer(layerId: Long, name: String, colorHex: String, lineType: LayerLineType, extrudable: Boolean) =
+        layerRequest { executeAction(CadActions.updateLayer(layerId, name, colorHex, lineType, extrudable)) }
+
+    /** 성공하면 창을 닫고, 실패하면 이유와 함께 입력을 남긴다. 다른 도면을 읽는 중에는 받지 않는다. */
+    private fun layerRequest(request: CadNativeBridge.() -> CadResponse) {
+        if (mutableState.value.opening) return
+        exclusively({ error ->
+            if (error == null) closeLayerDialog() else mutableState.update { it.copy(layerError = error) }
+        }, request)
     }
 
     fun setGridStep(stepMm: Double) {
@@ -592,10 +685,6 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
             requestFrames()
         }
     }
-
-    /** 새 레이어를 만들고 성공이면 `null`, 실패면 이유를 돌려준다. */
-    fun addLayer(name: String, colorHex: String, onResult: (CadError?) -> Unit) =
-        dialogRequest(onResult) { addLayer(name, colorHex) }
 
     /** 지정해 둔 자리에 문자를 놓는다. 성공하면 네이티브가 자리를 비워 입력창이 닫힌다. */
     fun submitText(content: String, heightMm: Double, rotationDeg: Double) {
@@ -657,6 +746,36 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         }
     }
 
+    /** 맞닿은 선·호·폴리선을 잇고 결과를 선택한다. */
+    fun joinSelection() {
+        if (mutableState.value.canJoin) rebuild(CadActions.join()) { text(R.string.join_done, it.sources, it.results) }
+    }
+
+    /** 사각형과 폴리선을 선과 호로 나누고 결과를 선택한다. */
+    fun explodeSelection() {
+        if (mutableState.value.canExplode) rebuild(CadActions.explode()) { text(R.string.explode_done, it.results) }
+    }
+
+    private fun rebuild(request: String, describe: (RebuildResult) -> String) {
+        val before = mutableState.value.hud
+        act(request) { error ->
+            announce(error)
+            if (error != null) return@act
+            val result = RebuildResult.of(before, mutableState.value.hud)
+            val skipped = if (result.skipped > 0) text(R.string.rebuild_skipped, result.skipped) else ""
+            pendingMessages.trySend(CadMessage(describe(result) + skipped, offerUndo = true))
+        }
+    }
+
+    fun setPolylineClosed(id: Long, closed: Boolean) = act(CadActions.setPolylineClosed(id, closed))
+
+    /** 표준 시점으로 돌려 모델에 맞춘다. 같은 시점을 다시 골라도 맞춘다. */
+    fun setView3D(preset: ViewPreset) {
+        if (!mutableState.value.hud.solid) return
+        // 제스처와 같은 순서로 게시되는 HUD만 강조 상태를 결정한다.
+        act(CadActions.setView3D(preset))
+    }
+
     fun openArray() = mutableState.update {
         if (it.draftDirty || it.acting || it.hud.selectionSummary == null) it else it.copy(arrayOpen = true, arrayError = null)
     }
@@ -681,13 +800,16 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         mutableState.update { it.copy(arrayOpen = it.arrayOpen && error != null, arrayError = error) }
 
     /** 요청을 하나씩만 보낸다. 앞선 응답을 기다리는 동안의 누름은 버린다. */
-    private fun act(request: String, onResult: (CadError?) -> Unit = ::announce) {
+    private fun act(request: String, onResult: (CadError?) -> Unit = ::announce) =
+        exclusively(onResult) { executeAction(request) }
+
+    private fun exclusively(onResult: (CadError?) -> Unit, request: CadNativeBridge.() -> CadResponse) {
         if (bridge == null || mutableState.value.acting) return
         mutableState.update { it.copy(acting = true) }
         dialogRequest({ error ->
             mutableState.update { it.copy(acting = false) }
             onResult(error)
-        }) { executeAction(request) }
+        }, request)
     }
 
     private fun announce(error: CadError?) {
@@ -750,11 +872,36 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     /** 설정 화면의 초안을 저장하고, 저장에 성공했을 때만 적용한다. */
     fun saveSettings(next: AppSettings, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
-            val ok = withContext(commands) { settingsStore.save(next) }
-            if (ok) useSettings(next)
+            val ok = withContext(commands) {
+                settingsStore.save(next).also { if (it) bridge?.showGrid(next) }
+            }
+            if (ok) {
+                useSettings(next)
+                refresh()
+                requestFrames()
+            }
             onResult(ok)
         }
     }
+
+    /** 격자 표시를 저장하고 도면에 바로 적용한다. 저장하지 못하면 이전 값으로 되돌리고 알린다. */
+    fun setGridVisible(visible: Boolean) {
+        val next = mutableState.value.settings.copy(showGrid = visible)
+        useSettings(next)
+        viewModelScope.launch {
+            val ok = withContext(commands) { settingsStore.save(next).also { if (it) bridge?.showGrid(next) } }
+            if (!ok) {
+                // 기다리는 동안 바뀐 다른 설정은 건드리지 않는다.
+                mutableState.update { it.copy(settings = it.settings.copy(showGrid = it.hud.showGrid)) }
+                pendingMessages.trySend(CadMessage(text(R.string.grid_visible_failed), error = true))
+            }
+            refresh()
+            requestFrames()
+        }
+    }
+
+    private fun CadNativeBridge.showGrid(settings: AppSettings) =
+        executeAction(settings.gridAction())
 
     private fun useSettings(next: AppSettings) {
         // 다시 켜면 바뀐 것이 없어도 다음 정지 때 현재 도면을 남긴다.
@@ -820,7 +967,12 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         mutableState.update { it.copy(opening = true) }
         runBusy(R.string.read_failed) {
             val loaded = withContext(commands) {
-                read(native, request).also { if (it.response.ok) documentSerial += 1 }
+                read(native, request).also {
+                    if (it.response.ok) {
+                        documentSerial += 1
+                        native.showGrid(mutableState.value.settings)
+                    }
+                }
             }
             refresh()
             if (!loaded.response.ok) {
@@ -831,6 +983,8 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
                 it.copy(title = loaded.name, savedRevision = it.hud.docRevision, keypadDraft = null)
                     .endPdfArea().hideOverlay()
             }
+            // 번호가 같아도 이전 도면의 레이어를 편집하던 창이다.
+            closeLayerDialog()
             if (loaded.response.warnings.isNotEmpty()) {
                 warn(loaded.response.warnings)
             } else if (request is Replacement.File) {
@@ -1146,6 +1300,8 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         // 복구 실패는 아래에서 한 번만 알리므로 HUD의 오류는 따로 띄우지 않는다.
         dialogRequests += 1
         val outcome = withContext(commands) {
+            // 복구 파일을 읽는 동안에도 첫 프레임부터 저장된 표시값을 쓴다.
+            native.showGrid(settings)
             val outcome = if (settings.autosaveEnabled) {
                 AutosaveRecovery(autosave.baseFile, autosave::readFully).recover(native::importDocument)
             } else {
@@ -1191,6 +1347,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
 
         const val KEY_SETTINGS_OPEN = "settingsOpen"
         const val KEY_DETAILS = "details"
+        const val KEY_LAYER_DIALOG = "layerDialog"
         const val KEY_TITLE = "title"
         const val KEY_DIRTY = "dirty"
         const val UNSAVED = "unsaved"
