@@ -5,7 +5,7 @@ use crate::{CadError, Document, EntityId, Geometry, Result, Vec2};
 use glam::{DVec3, Vec3};
 use rstar::{AABB, RTree, RTreeObject};
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// 열린 선을 잇는 끝점 허용치(mm).
@@ -39,7 +39,7 @@ impl Mesh {
     }
     /// 위치를 용접했을 때 모든 변을 정확히 두 면이 반대 방향으로 공유하는지 검사한다.
     pub fn is_watertight(&self) -> bool {
-        let mut ids: HashMap<[u64; 3], u32> = HashMap::new();
+        let mut ids: HashMap<[u64; 3], u32> = HashMap::with_capacity(self.positions.len());
         let welded: Vec<u32> = self
             .positions
             .iter()
@@ -49,7 +49,7 @@ impl Mesh {
                 *ids.entry(key).or_insert(next)
             })
             .collect();
-        let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut edges: HashMap<(u32, u32), u32> = HashMap::with_capacity(self.indices.len());
         for t in self.indices.as_chunks::<3>().0 {
             let v = t.map(|i| welded[i as usize]);
             for (a, b) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
@@ -113,10 +113,12 @@ impl Ring {
 
 /// 문서에서 돌출 단면이 될 닫힌 윤곽을 모은다. `only`가 있으면 그 형상만 사용한다. 보조선은 언제나 제외한다.
 pub fn profile_loops(doc: &Document, only: Option<&[EntityId]>) -> Result<Vec<Vec<Seg>>> {
+    // 큰 도면에서 수천 개를 골라도 선택 수만큼 되풀이해 찾지 않는다.
+    let only: Option<HashSet<EntityId>> = only.map(|ids| ids.iter().copied().collect());
     let mut loops = vec![];
     let mut open: Vec<Vec<Seg>> = vec![];
     for e in doc.entities() {
-        let eligible = match only {
+        let eligible = match &only {
             Some(ids) => ids.contains(&e.id),
             None => doc.layer(e.layer).is_some_and(|l| l.visible && l.extrudable),
         };
@@ -141,9 +143,11 @@ pub fn profile_loops(doc: &Document, only: Option<&[EntityId]>) -> Result<Vec<Ve
 
 /// 열린 경로들의 끝점을 이어 닫힌 윤곽을 만든다.
 fn chain(paths: Vec<Vec<Seg>>) -> Result<Vec<Vec<Seg>>> {
-    let mut nodes: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-    let mut points: Vec<Vec2> = vec![];
-    let mut links: Vec<Vec<usize>> = vec![];
+    // 이어지지 않은 경로라면 끝점이 두 개씩이다.
+    let capacity = paths.len().saturating_mul(2);
+    let mut nodes: HashMap<(i64, i64), Vec<usize>> = HashMap::with_capacity(capacity);
+    let mut points: Vec<Vec2> = Vec::with_capacity(capacity);
+    let mut links: Vec<Vec<usize>> = Vec::with_capacity(capacity);
     let mut node = |p: Vec2, path: usize| {
         let cell = |v: f64| (v / JOIN_TOLERANCE).floor() as i64;
         let (cx, cy) = (cell(p.x), cell(p.y));

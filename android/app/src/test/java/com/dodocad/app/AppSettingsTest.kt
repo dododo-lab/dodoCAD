@@ -110,6 +110,32 @@ class AppSettingsTest {
         assertEquals(reset, store.load())
     }
 
+    /** 손상되거나 길이가 다른 초안도 읽을 수 있는 항목은 그대로 쓴다. */
+    @Test
+    fun brokenDraftFallsBackOneByOne() {
+        @Suppress("UNCHECKED_CAST")
+        val saved = with(DraftSaver) { SaverScope { true }.save(changed) } as List<Any>
+        fun restore(items: List<Any>) = checkNotNull(DraftSaver.restore(items))
+        assertEquals(AppSettings(), restore(emptyList()))
+        for (length in saved.indices) {
+            // 잘린 뒤쪽만 기본값이다.
+            val tail = with(DraftSaver) { SaverScope { true }.save(AppSettings()) } as List<*>
+            val expected = saved.take(length) + tail.drop(length).map { checkNotNull(it) }
+            assertEquals("$length", restore(expected), restore(saved.take(length)))
+        }
+        val wrong = listOf<Any>("10", 3, 7.5, Double.NaN, 9, "참", 1, 0.0, "거짓", "page", 4, "예", "sepia")
+        assertEquals(AppSettings(), restore(wrong))
+        for (i in saved.indices) {
+            val one = restore(saved.toMutableList().also { it[i] = wrong[i] })
+            val kept = with(DraftSaver) { SaverScope { true }.save(one) } as List<*>
+            assertEquals("$i 밖은 그대로", saved.filterIndexed { j, _ -> j != i }, kept.filterIndexed { j, _ -> j != i })
+        }
+        assertEquals("모두 끈 스냅", emptySet<SnapKind>(), restore(saved.toMutableList().also { it[1] = "" }).snaps)
+        assertEquals(AppSettings.DEFAULT_SNAPS, restore(saved.toMutableList().also { it[1] = "grid,unknown" }).snaps)
+        assertEquals(setOf(SnapKind.Ortho), restore(saved.toMutableList().also { it[1] = "ortho,polar" }).snaps)
+        assertEquals(changed, restore(saved + "다음 버전의 값"))
+    }
+
     /** v0.4가 남긴 두 값은 그대로 이어받는다. */
     @Test
     fun inheritsExistingKeys() {

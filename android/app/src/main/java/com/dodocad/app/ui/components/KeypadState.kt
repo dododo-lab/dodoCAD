@@ -52,7 +52,7 @@ data class KeypadState(
      *
      * 좌표는 벡터 입력을 대체하므로 단독으로, 길이와 각도는 방향을 먼저 고정하도록 각도부터 보낸다.
      *
-     * @param anyLength 모따기처럼 0도 받는 도구면 참. 음수를 거절하는 이유는 네이티브가 알린다.
+     * @param anyLength 값의 범위를 도구마다 다르게 안내하는 모깎기와 모따기면 참. 0이나 음수를 거절하는 이유는 네이티브가 알린다.
      */
     fun submission(anyLength: Boolean = false): List<Pair<DimensionField, String>>? {
         val selected = when (current) {

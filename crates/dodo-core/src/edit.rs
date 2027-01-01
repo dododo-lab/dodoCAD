@@ -70,7 +70,8 @@ pub enum Command {
         id: EntityId,
         pick: Vec2,
     },
-    /// 두 직선을 교점에서 `distance`씩 물려 직선으로 잇는다. `pick` 쪽이 남고 0이면 교점만 공유한다.
+    /// 두 직선(또는 한 외곽선의 이웃한 두 직선 변)을 교점에서 `distance`씩 물려 직선으로 잇는다.
+    /// `pick` 쪽이 남고 0이면 교점만 공유한다.
     Chamfer {
         first: EntityId,
         pick_first: Vec2,
@@ -492,17 +493,15 @@ impl Plan<'_> {
                 }
             }
             Command::Fillet { first, pick_first, second, pick_second, radius } => {
-                if !(radius.is_finite() && radius > EPS) {
-                    return Err(CadError::geometry("모깎기 반경은 양수여야 합니다"));
-                }
+                check_fillet(radius)?;
                 let a = self.editable(first)?.clone();
                 if first == second {
                     let g = fillet_corner(&a.geometry, pick_first, pick_second, radius)?;
                     self.replace(a, g);
                 } else {
                     let b = self.editable(second)?.clone();
-                    let [ga, gb, arc] = fillet_lines(&a.geometry, pick_first, &b.geometry, pick_second, radius)?;
-                    self.create(a.layer, a.construction, arc);
+                    let ([ga, gb], arc) = fillet_lines(&a.geometry, pick_first, &b.geometry, pick_second, radius)?;
+                    self.create(a.layer, a.construction, Geometry::from_seg(&arc));
                     self.replace(a, ga);
                     self.replace(b, gb);
                 }
@@ -513,10 +512,15 @@ impl Plan<'_> {
                 self.replace(e, g);
             }
             Command::Chamfer { first, pick_first, second, pick_second, distance } => {
-                let (a, b) = (self.editable(first)?.clone(), self.editable(second)?.clone());
+                let a = self.editable(first)?.clone();
                 if first == second {
-                    return Err(CadError::geometry("서로 다른 두 선을 선택하세요"));
+                    let geometry = chamfer_corner(&a.geometry, pick_first, pick_second, distance)?;
+                    if geometry != a.geometry {
+                        self.replace(a, geometry);
+                    }
+                    return Ok(());
                 }
+                let b = self.editable(second)?.clone();
                 let c = chamfer(&a.geometry, pick_first, &b.geometry, pick_second, distance)?;
                 if let Some(link) = c.link {
                     self.create(a.layer, a.construction, link);
@@ -824,25 +828,112 @@ pub struct ChamferResult {
     pub link: Option<Geometry>,
 }
 
+/// 모서리를 편집하면 새로 생길 부분. 원본은 담지 않는다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CornerPreview {
+    /// 두 변을 잇는 선이나 호. 모따기 거리가 0이면 `None`.
+    pub link: Option<Geometry>,
+    /// 절단점이나 접점. 모따기 거리가 0이면 교점 하나뿐이다.
+    pub points: Vec<Vec2>,
+}
+
+const NOT_ADJACENT: &str = "이웃한 두 직선 변을 선택하세요";
+const PARALLEL: &str = "평행한 변은 연결할 수 없습니다";
+const CHAMFER_TOO_BIG: &str = "선 길이보다 짧은 거리를 입력하세요";
+const FILLET_TOO_BIG: &str = "반지름을 줄이세요";
+
+fn check_chamfer(distance: f64) -> Result<()> {
+    if distance.is_finite() && distance >= 0.0 {
+        Ok(())
+    } else {
+        Err(CadError::geometry("모따기 거리는 0 이상이어야 합니다"))
+    }
+}
+
+fn check_fillet(radius: f64) -> Result<()> {
+    if radius.is_finite() && radius > EPS {
+        Ok(())
+    } else {
+        Err(CadError::geometry("반지름은 0보다 커야 합니다"))
+    }
+}
+
+/// 두 단위 방향이 이루는 각의 절반. 평행하거나 일직선이면 오류다.
+fn half_angle(d1: Vec2, d2: Vec2) -> Result<f64> {
+    let half = d1.angle_to(d2).abs() * 0.5;
+    if (1e-6..=std::f64::consts::FRAC_PI_2 - 1e-6).contains(&half) {
+        Ok(half)
+    } else {
+        Err(CadError::geometry(PARALLEL))
+    }
+}
+
+/// 서로 다른 두 직선의 모따기.
 pub fn chamfer(ga: &Geometry, pick_a: Vec2, gb: &Geometry, pick_b: Vec2, distance: f64) -> Result<ChamferResult> {
-    if !(distance.is_finite() && distance >= 0.0) {
-        return Err(CadError::geometry("모따기 거리는 0 이상이어야 합니다"));
-    }
+    check_chamfer(distance)?;
     let (&Geometry::Line { a: a0, b: a1 }, &Geometry::Line { a: b0, b: b1 }) = (ga, gb) else {
-        return Err(CadError::geometry("모따기는 두 직선에 적용할 수 있습니다"));
+        return Err(CadError::geometry(NOT_ADJACENT));
     };
-    let parallel = || CadError::geometry("평행한 선은 모따기할 수 없습니다");
-    let corner = Corner::new((a0, a1), pick_a, (b0, b1), pick_b).ok_or_else(parallel)?;
-    let half = corner.da.angle_to(corner.db).abs() * 0.5;
-    if !(1e-6..=std::f64::consts::FRAC_PI_2 - 1e-6).contains(&half) {
-        return Err(parallel());
-    }
-    let short = || CadError::geometry("선 길이보다 짧은 거리를 입력하세요");
+    let corner = Corner::new((a0, a1), pick_a, (b0, b1), pick_b)?;
+    half_angle(corner.da, corner.db)?;
+    let short = || CadError::geometry(CHAMFER_TOO_BIG);
     let first = corner.cut((a0, a1), corner.da, distance).ok_or_else(short)?;
     let second = corner.cut((b0, b1), corner.db, distance).ok_or_else(short)?;
     let cuts = [corner.p + corner.da * distance, corner.p + corner.db * distance];
     let link = (distance > 0.0).then_some(Geometry::Line { a: cuts[0], b: cuts[1] });
     Ok(ChamferResult { first, second, cuts, link })
+}
+
+/// 사각형이나 폴리선의 이웃한 두 직선 변을 모따기한다. 거리가 0이면 검사만 하고 원래 형상을 그대로 돌려준다.
+pub fn chamfer_corner(g: &Geometry, pick_a: Vec2, pick_b: Vec2, distance: f64) -> Result<Geometry> {
+    check_chamfer(distance)?;
+    let corner = OutlineCorner::find(g, pick_a, pick_b)?;
+    let [u, v] = corner.chamfer(distance)?;
+    if distance == 0.0 { Ok(g.clone()) } else { corner.replace(g, u, 0.0, v) }
+}
+
+/// 모따기로 생길 선과 절단점. `second`가 `None`이면 두 선택점이 모두 `first`의 변이다.
+pub fn preview_chamfer(
+    first: &Geometry,
+    pick_first: Vec2,
+    second: Option<&Geometry>,
+    pick_second: Vec2,
+    distance: f64,
+) -> Result<CornerPreview> {
+    let (cuts, link) = if let Some(second) = second {
+        let c = chamfer(first, pick_first, second, pick_second, distance)?;
+        c.first.validate()?;
+        c.second.validate()?;
+        (c.cuts, c.link)
+    } else {
+        check_chamfer(distance)?;
+        let cuts = OutlineCorner::find(first, pick_first, pick_second)?.chamfer(distance)?;
+        (cuts, (distance > 0.0).then_some(Geometry::Line { a: cuts[0], b: cuts[1] }))
+    };
+    let Some(link) = link else { return Ok(CornerPreview { link: None, points: vec![cuts[0]] }) };
+    link.validate()?;
+    Ok(CornerPreview { link: Some(link), points: cuts.to_vec() })
+}
+
+/// 모깎기로 생길 호와 접점. `second`가 `None`이면 두 선택점이 모두 `first`의 변이다.
+pub fn preview_fillet(
+    first: &Geometry,
+    pick_first: Vec2,
+    second: Option<&Geometry>,
+    pick_second: Vec2,
+    radius: f64,
+) -> Result<CornerPreview> {
+    check_fillet(radius)?;
+    let arc = if let Some(second) = second {
+        let (ends, arc) = fillet_lines(first, pick_first, second, pick_second, radius)?;
+        ends.iter().try_for_each(Geometry::validate)?;
+        arc
+    } else {
+        OutlineCorner::find(first, pick_first, pick_second)?.fillet(radius)?
+    };
+    let link = Geometry::from_seg(&arc);
+    link.validate()?;
+    Ok(CornerPreview { link: Some(link), points: vec![arc.start(), arc.end()] })
 }
 
 /// 두 직선의 연장이 만나는 점과 `pick` 쪽으로 남길 방향.
@@ -853,14 +944,14 @@ struct Corner {
 }
 
 impl Corner {
-    /// 평행하면 `None`.
-    fn new(a: (Vec2, Vec2), pick_a: Vec2, b: (Vec2, Vec2), pick_b: Vec2) -> Option<Self> {
-        let p = *Seg::line(a.0, a.1).support_intersect(&Seg::line(b.0, b.1)).first()?;
+    fn new(a: (Vec2, Vec2), pick_a: Vec2, b: (Vec2, Vec2), pick_b: Vec2) -> Result<Self> {
+        let p = Seg::line(a.0, a.1).support_intersect(&Seg::line(b.0, b.1));
+        let p = *p.first().ok_or_else(|| CadError::geometry(PARALLEL))?;
         let toward = |(from, to): (Vec2, Vec2), pick: Vec2| {
             let d = (to - from).normalize();
             if (pick - p).dot(d) >= 0.0 { d } else { -d }
         };
-        Some(Self { p, da: toward(a, pick_a), db: toward(b, pick_b) })
+        Ok(Self { p, da: toward(a, pick_a), db: toward(b, pick_b) })
     }
     /// 남길 방향의 먼 끝은 두고 가까운 끝을 교점에서 `t`만큼 떨어진 점으로 옮긴다. 선이 그보다 짧으면 `None`.
     fn cut(&self, (a, b): (Vec2, Vec2), d: Vec2, t: f64) -> Option<Geometry> {
@@ -875,12 +966,81 @@ impl Corner {
     }
 }
 
+/// 한 외곽선에서 이웃한 두 직선 변이 만나는 꼭짓점. 방향은 꼭짓점에서 바깥 끝을 향한다.
+struct OutlineCorner {
+    /// 진행 방향으로 둘째 변이 시작하는 정점 번호.
+    vertex: usize,
+    p: Vec2,
+    before: Vec2,
+    after: Vec2,
+    /// 두 변 중 짧은 쪽의 길이.
+    reach: f64,
+}
+
+impl OutlineCorner {
+    /// 선택 순서와 관계없이 경로 진행 순서로 맞춘다. 가장 가까운 변이 곡선이면 옆의 직선으로 대신하지 않는다.
+    fn find(g: &Geometry, pick_a: Vec2, pick_b: Vec2) -> Result<Self> {
+        let refused = || CadError::geometry(NOT_ADJACENT);
+        if !matches!(g, Geometry::Polyline { .. } | Geometry::Rectangle { .. })
+            || !(pick_a.is_finite() && pick_b.is_finite())
+        {
+            return Err(refused());
+        }
+        let (segs, closed) = (g.segments(), g.is_closed());
+        let n = segs.len();
+        if n < 2 {
+            return Err(refused());
+        }
+        let (i, _) = nearest_segment(&segs, pick_a).ok_or_else(refused)?;
+        let (j, _) = nearest_segment(&segs, pick_b).ok_or_else(refused)?;
+        let follows = |i: usize, j: usize| (i + 1) % n == j && (closed || j != 0);
+        let (i, j) = if follows(i, j) {
+            (i, j)
+        } else if follows(j, i) {
+            (j, i)
+        } else {
+            return Err(refused());
+        };
+        let (Seg::Line { a, b: p }, Seg::Line { b, .. }) = (segs[i], segs[j]) else { return Err(refused()) };
+        let (da, db) = (a - p, b - p);
+        let (la, lb) = (da.length(), db.length());
+        if !(p.is_finite() && la.is_finite() && lb.is_finite() && la > EPS && lb > EPS) {
+            return Err(refused());
+        }
+        let (before, after) = (da / la, db / lb);
+        half_angle(before, after)?;
+        Ok(Self { vertex: j, p, before, after, reach: la.min(lb) })
+    }
+    fn chamfer(&self, distance: f64) -> Result<[Vec2; 2]> {
+        if distance + EPS >= self.reach {
+            return Err(CadError::geometry(CHAMFER_TOO_BIG));
+        }
+        Ok([self.p + self.before * distance, self.p + self.after * distance])
+    }
+    fn fillet(&self, radius: f64) -> Result<Seg> {
+        let (tangent, arc) = fillet_arc(self.p, self.before, self.after, radius)?;
+        if tangent + EPS >= self.reach { Err(CadError::geometry(FILLET_TOO_BIG)) } else { Ok(arc) }
+    }
+    /// 공통 꼭짓점을 `u`, `v`로 바꾸고 그 사이를 `bulge`로 잇는다. 나머지 정점은 그대로 둔다.
+    fn replace(&self, g: &Geometry, u: Vec2, bulge: f64, v: Vec2) -> Result<Geometry> {
+        let (mut vertices, closed) = match g {
+            Geometry::Polyline { vertices, closed } => (vertices.clone(), *closed),
+            _ => match Geometry::from_path(&g.segments(), true) {
+                Geometry::Polyline { vertices, closed } => (vertices, closed),
+                _ => unreachable!("from_path는 항상 폴리선을 만든다"),
+            },
+        };
+        vertices[self.vertex] = PolyVertex { point: v, bulge: 0.0 };
+        vertices.insert(self.vertex, PolyVertex { point: u, bulge });
+        let result = Geometry::Polyline { vertices, closed };
+        result.validate()?;
+        Ok(result)
+    }
+}
+
 /// 꼭짓점 `p`에서 단위 방향 `d1`, `d2`로 뻗은 두 변의 모깎기: (접선 길이, 접점1→접점2 호).
 fn fillet_arc(p: Vec2, d1: Vec2, d2: Vec2, radius: f64) -> Result<(f64, Seg)> {
-    let half = d1.angle_to(d2).abs() * 0.5;
-    if !(1e-6..=std::f64::consts::FRAC_PI_2 - 1e-6).contains(&half) {
-        return Err(CadError::geometry("평행한 변은 모깎기할 수 없습니다"));
-    }
+    let half = half_angle(d1, d2)?;
     let tangent = radius / half.tan();
     let center = p + (d1 + d2).normalize() * (radius / half.sin());
     let start = (p + d1 * tangent - center).to_angle();
@@ -892,47 +1052,19 @@ fn fillet_arc(p: Vec2, d1: Vec2, d2: Vec2, radius: f64) -> Result<(f64, Seg)> {
     Ok((tangent, Seg::Arc { center, radius, start, sweep }))
 }
 
-const FILLET_TOO_BIG: &str = "모깎기 반경이 변보다 큽니다";
-
-fn fillet_lines(ga: &Geometry, pick_a: Vec2, gb: &Geometry, pick_b: Vec2, radius: f64) -> Result<[Geometry; 3]> {
+/// 잘린 두 직선과 첫 직선에서 둘째 직선으로 가는 호.
+fn fillet_lines(ga: &Geometry, pick_a: Vec2, gb: &Geometry, pick_b: Vec2, radius: f64) -> Result<([Geometry; 2], Seg)> {
     let (&Geometry::Line { a: a0, b: a1 }, &Geometry::Line { a: b0, b: b1 }) = (ga, gb) else {
-        return Err(CadError::geometry("모깎기는 두 직선 또는 한 폴리선의 이웃한 두 직선 변에 적용할 수 있습니다"));
+        return Err(CadError::geometry(NOT_ADJACENT));
     };
-    let corner = Corner::new((a0, a1), pick_a, (b0, b1), pick_b)
-        .ok_or_else(|| CadError::geometry("평행한 변은 모깎기할 수 없습니다"))?;
+    let corner = Corner::new((a0, a1), pick_a, (b0, b1), pick_b)?;
     let (t, arc) = fillet_arc(corner.p, corner.da, corner.db, radius)?;
     let cut = |line, d| corner.cut(line, d, t).ok_or_else(|| CadError::geometry(FILLET_TOO_BIG));
-    Ok([cut((a0, a1), corner.da)?, cut((b0, b1), corner.db)?, Geometry::from_seg(&arc)])
+    Ok(([cut((a0, a1), corner.da)?, cut((b0, b1), corner.db)?], arc))
 }
 
 fn fillet_corner(g: &Geometry, pick_a: Vec2, pick_b: Vec2, radius: f64) -> Result<Geometry> {
-    let closed = g.is_closed();
-    if !matches!(g, Geometry::Polyline { .. } | Geometry::Rectangle { .. }) {
-        return Err(CadError::geometry("서로 다른 두 변을 선택하세요"));
-    }
-    let segs = g.segments();
-    let n = segs.len();
-    let find = |p| nearest_segment(&segs, p).map(|(i, _)| i).unwrap_or(0);
-    let (i, j) = (find(pick_a), find(pick_b));
-    let (i, j) = if (i + 1) % n == j && (closed || j != 0) {
-        (i, j)
-    } else if (j + 1) % n == i && (closed || i != 0) {
-        (j, i)
-    } else {
-        return Err(CadError::geometry("이웃한 두 변을 선택하세요"));
-    };
-    let (Seg::Line { a, b: p }, Seg::Line { b, .. }) = (segs[i], segs[j]) else {
-        return Err(CadError::geometry("직선 변만 모깎기할 수 있습니다"));
-    };
-    let (t, arc) = fillet_arc(p, (a - p).normalize(), (b - p).normalize(), radius)?;
-    if t + EPS >= a.distance(p) || t + EPS >= b.distance(p) {
-        return Err(CadError::geometry(FILLET_TOO_BIG));
-    }
-    let mut vertices: Vec<PolyVertex> = match Geometry::from_path(&segs, closed) {
-        Geometry::Polyline { vertices, .. } => vertices,
-        _ => unreachable!("from_path는 항상 폴리선을 만든다"),
-    };
-    vertices[j] = PolyVertex { point: arc.end(), bulge: 0.0 };
-    vertices.insert(j, PolyVertex { point: arc.start(), bulge: arc.bulge() });
-    Ok(Geometry::Polyline { vertices, closed })
+    let corner = OutlineCorner::find(g, pick_a, pick_b)?;
+    let arc = corner.fillet(radius)?;
+    corner.replace(g, arc.start(), arc.bulge(), arc.end())
 }

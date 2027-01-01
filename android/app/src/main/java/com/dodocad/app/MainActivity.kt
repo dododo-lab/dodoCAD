@@ -66,7 +66,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -244,7 +243,6 @@ private fun CadScreen(viewModel: CadViewModel) {
     val snackbar = remember { SnackbarHostState() }
     val undoLabel = stringResource(R.string.undo)
     val detailsLabel = stringResource(R.string.details)
-    var details by rememberSaveable { mutableStateOf(emptyList<String>()) }
     LaunchedEffect(viewModel) {
         viewModel.messages.collectLatest { message ->
             // 새 소식이 오면 이전 알림은 바로 닫힌다. 표시 시간은 접근성 설정에 따라 늘어난다.
@@ -256,13 +254,14 @@ private fun CadScreen(viewModel: CadViewModel) {
                 duration = if (message.error || hasDetails) SnackbarDuration.Long else SnackbarDuration.Short,
             )
             if (result == SnackbarResult.ActionPerformed) {
-                if (message.offerUndo) viewModel.undo() else details = message.details
+                if (message.offerUndo) viewModel.undo() else viewModel.showDetails(message.details)
             }
         }
     }
 
     val actions = rememberFileActions(viewModel)
-    BackHandler(enabled = state.canGoBack) { viewModel.back() }
+    // 대화상자가 열려 있으면 뒤로 가기는 그 창만 닫는다.
+    BackHandler(enabled = state.canGoBack && !state.modalOpen) { viewModel.back() }
 
     val inspectorFocus = remember { FocusRequester() }
     val workspaceFocus = remember { FocusRequester() }
@@ -344,17 +343,17 @@ private fun CadScreen(viewModel: CadViewModel) {
         )
     }
 
-    if (details.isNotEmpty()) {
+    if (state.detailsOpen) {
         AlertDialog(
-            onDismissRequest = { details = emptyList() },
+            onDismissRequest = viewModel::closeDetails,
             title = { Text(stringResource(R.string.details_title)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                    for (line in details) Text(line)
+                    for (line in state.details) Text(line)
                 }
             },
             confirmButton = {
-                TextButton(onClick = { details = emptyList() }, modifier = Modifier.heightIn(min = 48.dp)) {
+                TextButton(onClick = viewModel::closeDetails, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.close))
                 }
             },

@@ -206,4 +206,19 @@ class PropertiesActionTest {
         assertEquals(R.string.array_overlap, polar.copy(rotateItems = false).invalid().reason)
         assertNotNull(polar.copy(rotateItems = false).type(ArrayField.Cx, "50").ready())
     }
+
+    /** 다른 버전이나 손상된 저장 값에서 읽을 수 있는 항목만 살린다. */
+    @Test
+    fun arrayDraftRestoresOnlyReadableItems() {
+        val default = ArrayDraft()
+        for (short in listOf(emptyList(), listOf("true"))) assertEquals(default, ArrayDraft.restore(short))
+        assertEquals(ArrayDraft(polar = true, rotateItems = false), ArrayDraft.restore(listOf("true", "false")))
+        assertEquals(ArrayDraft(rotateItems = false), ArrayDraft.restore(listOf("예", "false")))
+        assertEquals(ArrayDraft(polar = true), ArrayDraft.restore(listOf("true", "1")))
+        val mixed = listOf<Any?>("true", null, "Rows", "x", "Spacing", "3", "Cx", 7, null, "1", "Count", "", "Dx")
+        assertEquals(
+            ArrayDraft(polar = true).type(ArrayField.Rows, "x").type(ArrayField.Count, ""),
+            ArrayDraft.restore(mixed),
+        )
+    }
 }

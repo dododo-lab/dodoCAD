@@ -3,13 +3,19 @@ package com.dodocad.app
 import android.view.KeyEvent
 import com.dodocad.app.bridge.CadTextPrompt
 import com.dodocad.app.bridge.CadTool
+import com.dodocad.app.bridge.EntityDetails
+import com.dodocad.app.bridge.EntityKind
 import com.dodocad.app.bridge.HudState
+import com.dodocad.app.bridge.SelectionBounds
+import com.dodocad.app.bridge.SelectionSummary
 import com.dodocad.app.ui.components.KeypadState
 import com.dodocad.app.ui.input.CadKeyboardShortcuts.allowed
 import com.dodocad.app.ui.input.CadKeyboardShortcuts.resolve
 import com.dodocad.app.ui.input.CadShortcut
+import com.dodocad.app.ui.layout.WindowLayout
 import com.dodocad.app.viewmodel.CadPanel
 import com.dodocad.app.viewmodel.CadUiState
+import com.dodocad.app.viewmodel.PropertyField
 import com.dodocad.app.viewmodel.ToolTab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -181,5 +187,56 @@ class KeyboardShortcutsTest {
         val solid = CadUiState(hud = HudState(solid = true, selection = listOf(3)))
         assertFalse(allowed(CadShortcut.Delete, solid))
         assertFalse(allowed(CadShortcut.ToggleGridSnap, solid))
+    }
+
+    private val modals = mapOf<String, (CadUiState) -> CadUiState>(
+        "설정" to { it.copy(settingsOpen = true) },
+        "도면 파기" to { it.copy(confirmingDiscard = true) },
+        "초안 파기" to { it.copy(confirmingDraft = true) },
+        "배열" to { it.copy(arrayOpen = true) },
+        "문자" to { it.copy(hud = it.hud.copy(textPrompt = CadTextPrompt(0.0, 0.0, 5.0))) },
+        "경고 상세" to { it.copy(details = listOf("경고")) },
+    )
+
+    /** 대화상자가 하나라도 열려 있으면, 없을 때 실행되던 모든 명령을 막는다. */
+    @Test
+    fun everyModalBlocksEveryShortcut() {
+        val plan = HudState(canUndo = true, canRedo = true, selection = listOf(1))
+        val all = plain.values + CadShortcut.Undo + CadShortcut.Redo + CadShortcut.SelectAll + CadShortcut.Settings +
+            CadShortcut.Keypad('1')
+        val states = listOf(
+            CadUiState(hud = plan, panel = CadPanel.Keypad),
+            CadUiState(hud = plan.copy(solid = true), panel = CadPanel.Keypad),
+            CadUiState(hud = plan, typing = true),
+            CadUiState(hud = plan.copy(tool = CadTool.PdfArea)),
+        )
+        val active = states.map { state -> all.filter { allowed(it, state) } }
+        assertEquals("대조 상태가 모든 명령을 한 번 이상 허용한다", all.toSet(), active.flatten().toSet())
+        for ((state, shortcuts) in states zip active) {
+            assertFalse(state.modalOpen)
+            for ((first, open) in modals) for ((second, cover) in modals) {
+                val blocked = cover(open(state))
+                assertTrue(blocked.modalOpen)
+                for (shortcut in shortcuts) assertFalse("$first+$second: $shortcut", allowed(shortcut, blocked))
+            }
+        }
+        assertFalse(CadUiState(details = emptyList()).detailsOpen)
+    }
+
+    /** 고정 도크에서는 초안만 있어도 Esc와 뒤로 가기가 확인 창으로 이어진다. */
+    @Test
+    fun dockedDraftCanGoBack() {
+        val bounds = SelectionBounds(0.0, 0.0, 5.0, 0.0, 5.0, 0.0)
+        val line = EntityDetails.Line(7, 5.0, 0.0)
+        val hud = HudState(selectionSummary = SelectionSummary(1, mapOf(EntityKind.Line to 1), bounds, 1, false, line))
+        val docked = CadUiState(hud = hud).on(WindowLayout.ExpandedTablet).show(CadPanel.Properties)
+        assertFalse(docked.canGoBack || allowed(CadShortcut.Back, docked))
+        val editing = docked.editProperty(PropertyField.Length, "9")
+        assertTrue(editing.docked && editing.canGoBack && allowed(CadShortcut.Back, editing))
+        val asking = editing.copy(confirmingDraft = true)
+        assertTrue(asking.modalOpen && !allowed(CadShortcut.Back, asking))
+        val discarded = asking.discardDraft()
+        assertFalse(discarded.canGoBack || discarded.modalOpen)
+        assertEquals("도크는 접지 않는다", CadPanel.Properties, discarded.panel)
     }
 }

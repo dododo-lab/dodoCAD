@@ -142,8 +142,10 @@
     <string name="guide_text">삽입 위치 지정</string>
     <string name="guide_select">객체 선택</string>
     <string name="guide_extend">연장할 선·호·열린 폴리선 끝쪽을 탭하세요</string>
-    <string name="guide_chamfer_first">첫 번째 선을 선택하세요</string>
-    <string name="guide_chamfer_second">두 번째 선을 선택하세요</string>
+    <string name="guide_chamfer_first">모따기할 첫 직선이나 폴리선 변을 선택하세요</string>
+    <string name="guide_chamfer_second">이웃한 변이나 둘째 직선을 선택하세요 (거리: %1$s mm)</string>
+    <string name="guide_fillet_first">모깎기할 첫 직선이나 폴리선 변을 선택하세요</string>
+    <string name="guide_fillet_second">이웃한 변이나 둘째 직선을 선택하세요 (반지름: %1$s mm)</string>
     <string name="guide_scale_base">기준점 지정</string>
     <string name="guide_scale_value">드래그 또는 배율 입력</string>
     <string name="guide_mirror_first">축 첫 점 지정</string>

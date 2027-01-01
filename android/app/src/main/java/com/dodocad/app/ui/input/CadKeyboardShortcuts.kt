@@ -90,8 +90,8 @@ object CadKeyboardShortcuts {
     /** 터치로도 누를 수 있는 상태에서만 실행한다. 글자를 입력하는 동안에는 모두 막는다. */
     fun allowed(shortcut: CadShortcut, state: CadUiState): Boolean {
         val hud = state.hud
-        if (state.failed || state.opening || state.placingText || hud.textPrompt != null) return false
-        if (state.arrayOpen || state.confirmingDraft) return false
+        // 대화상자는 입력 중이거나 PDF 영역을 지정하는 중에도 가장 먼저 막는다.
+        if (state.failed || state.opening || state.placingText || state.modalOpen) return false
         // 입력란이 쓰지 않은 조합(예: Meta+A)이 도면을 바꾸지 않게 한다.
         if (state.typing) return shortcut == CadShortcut.Back
         if (hud.capturingPdf) return shortcut == CadShortcut.Back || shortcut == CadShortcut.Fit
@@ -101,11 +101,10 @@ object CadKeyboardShortcuts {
             CadShortcut.Delete -> !hud.solid && hud.selection.isNotEmpty()
             CadShortcut.ToggleGridSnap -> !hud.solid
             CadShortcut.Back -> state.canGoBack
-            CadShortcut.Settings -> !state.busy && !state.confirmingDiscard && !state.settingsOpen
+            CadShortcut.Settings -> !state.busy
             is CadShortcut.Solid -> shortcut.solid != hud.solid
             is CadShortcut.Keypad -> state.panel == CadPanel.Keypad
-            CadShortcut.SelectAll ->
-                !hud.solid && !state.acting && !state.confirmingDiscard && !state.settingsOpen
+            CadShortcut.SelectAll -> !hud.solid && !state.acting
 
             // 연장과 모따기는 2D 전용이다. 이전부터 있던 도구는 2D로 돌아가며 시작한다.
             is CadShortcut.Tool -> !hud.solid || shortcut.tool !in PLAN_ONLY

@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod actions;
 mod summary;
+#[cfg(test)]
+mod tests;
 
 type ApiResult<T = ()> = Result<T, ApiError>;
 
@@ -35,6 +37,8 @@ const HEIGHT_DRAG_NS: i64 = 500_000_000;
 /// 미리보기 비용을 제한한다.
 const MAX_PREVIEW_ENTITIES: usize = 200;
 const MAX_PLAN_FILL_ENTITIES: usize = 5_000;
+/// 도면 전체가 단면이 아닐 때 2D 채움을 시도할 선택 수의 상한. 넘으면 채움만 생략한다.
+const MAX_PLAN_FILL_SELECTION: usize = 256;
 /// 배율 드래그의 시작점은 기준점에서 이만큼 떨어져야 비율이 안정적이다.
 const SCALE_START_DP: f64 = 4.0;
 const DEFAULT_TEXT_HEIGHT_MM: f64 = 5.0;
@@ -252,13 +256,29 @@ struct Haptic {
     time_ns: i64,
 }
 
+/// 돌출 결과. 실패도 결과이므로 같은 입력으로 다시 계산하지 않는다.
 struct Solid {
-    /// (문서, 이력 위치). 같으면 다시 계산하지 않는다.
-    key: (u64, u64),
-    /// 도면 전체가 유효한 단면이 아니어서 참고한 선택. 전체를 썼으면 `None`.
-    selection: Option<Vec<EntityId>>,
     revision: u64,
     result: Result<Mesh, ApiError>,
+}
+
+/// (문서, 이력 위치). 같으면 도면의 내용도 같다.
+type DocumentKey = (u64, u64);
+
+/// 돌출을 계산하는 목적. 2D 채움은 장식이라 비용이 크면 생략한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SolidUse {
+    PlanFill,
+    /// 3D 보기, 맞춤과 STL 내보내기.
+    Model,
+}
+
+/// 돌출을 계산한 횟수.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ExtrudeCalls {
+    whole: usize,
+    selection: usize,
 }
 
 pub struct Session {
@@ -276,7 +296,12 @@ pub struct Session {
     bars_overlay: bool,
     fitted: bool,
     camera_3d: Option<Camera3D>,
-    solid: Option<Solid>,
+    /// 도면 전체의 돌출. 선택과 무관하다.
+    whole_solid: Option<(DocumentKey, Solid)>,
+    /// 전체가 유효한 단면이 아닐 때 선택만 돌출한 결과. `whole_solid`와 같은 문서에서만 쓴다.
+    selected_solid: Option<(Vec<EntityId>, Solid)>,
+    #[cfg(test)]
+    extrude_calls: ExtrudeCalls,
     summary: RefCell<Option<summary::Cache>>,
     gesture: Gesture,
     offset: PointerOffset,
@@ -326,7 +351,10 @@ impl Session {
             bars_overlay: true,
             fitted: false,
             camera_3d: None,
-            solid: None,
+            whole_solid: None,
+            selected_solid: None,
+            #[cfg(test)]
+            extrude_calls: ExtrudeCalls::default(),
             summary: RefCell::default(),
             gesture: Gesture::Idle,
             offset: PointerOffset::default(),
@@ -466,7 +494,7 @@ impl Session {
     fn ensure_camera_3d(&mut self) {
         if self.camera_3d.is_none() {
             let aspect = self.aspect();
-            let bounds = self.solid().result.as_ref().ok().and_then(Mesh::bounds);
+            let bounds = self.model().result.as_ref().ok().and_then(Mesh::bounds);
             self.camera_3d = bounds.map(|(lo, hi)| Camera3D::fit(lo, hi, aspect));
         }
     }
@@ -479,36 +507,72 @@ impl Session {
         dp * self.density / self.doc().camera.px_per_mm
     }
 
+    fn document_key(&self) -> DocumentKey {
+        (self.document_serial, self.editor.history().position())
+    }
+
     /// 도면 전체를 돌출한다. 열린 선 등으로 전체가 유효하지 않으면 선택한 형상만 시도한다.
-    fn solid(&mut self) -> &Solid {
-        let key = (self.document_serial, self.editor.history().position());
-        let selection = self.editor.selection();
-        let fresh = self
-            .solid
-            .as_ref()
-            .is_some_and(|s| s.key == key && s.selection.as_deref().is_none_or(|used| used == selection));
-        if !fresh {
-            let doc = self.editor.doc();
-            let whole = extrude::extrude_document(doc, None).map_err(ApiError::from);
-            let (selection, result) = match whole {
-                Ok(mesh) => (None, Ok(mesh)),
-                Err(e) => {
-                    let selected = extrude::extrude_document(doc, Some(selection)).map_err(|_| e);
-                    (Some(selection.to_vec()), selected)
-                }
-            };
-            let revision = self.next_id();
-            self.solid = Some(Solid { key, selection, revision, result });
+    ///
+    /// 전체는 문서가 바뀔 때만 다시 계산하고 선택은 전체가 실패했을 때만 본다.
+    fn compute_solid(&mut self, purpose: SolidUse) {
+        let key = self.document_key();
+        if self.whole_solid.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.selected_solid = None;
+            let whole = self.extrude(None);
+            self.whole_solid = Some((key, whole));
         }
-        self.solid.as_ref().expect("바로 위에서 채웠다")
+        let Some((_, Solid { result: Err(whole), .. })) = &self.whole_solid else { return };
+        let selection = self.editor.selection();
+        if !Self::tries_selection(purpose, selection.len())
+            || self.selected_solid.as_ref().is_some_and(|(ids, _)| ids == selection)
+        {
+            return;
+        }
+        let (error, ids) = (whole.clone(), selection.to_vec());
+        let mut solid = self.extrude(Some(&ids));
+        // 선택도 단면이 아니면 도면 전체가 안 되는 이유를 알린다.
+        solid.result = solid.result.map_err(|_| error);
+        self.selected_solid = Some((ids, solid));
+    }
+
+    fn tries_selection(purpose: SolidUse, count: usize) -> bool {
+        count > 0 && (purpose == SolidUse::Model || count <= MAX_PLAN_FILL_SELECTION)
+    }
+
+    fn extrude(&mut self, only: Option<&[EntityId]>) -> Solid {
+        #[cfg(test)]
+        match only {
+            None => self.extrude_calls.whole += 1,
+            Some(_) => self.extrude_calls.selection += 1,
+        }
+        let result = extrude::extrude_document(self.editor.doc(), only).map_err(ApiError::from);
+        Solid { revision: self.next_id(), result }
+    }
+
+    /// 지금 문서와 선택으로 이미 계산한 결과. 낡았거나 `purpose`에서 생략하는 결과는 돌려주지 않는다.
+    fn computed_solid(&self, purpose: SolidUse) -> Option<&Solid> {
+        let (_, whole) = self.whole_solid.as_ref().filter(|(k, _)| *k == self.document_key())?;
+        let selection = self.editor.selection();
+        if whole.result.is_ok() || selection.is_empty() {
+            return Some(whole);
+        }
+        let (_, selected) = self.selected_solid.as_ref().filter(|(ids, _)| ids == selection)?;
+        Self::tries_selection(purpose, selection.len()).then_some(selected)
+    }
+
+    /// 3D로 보거나 내보낼 모델. 선택 수를 제한하지 않는다.
+    fn model(&mut self) -> &Solid {
+        self.compute_solid(SolidUse::Model);
+        self.computed_solid(SolidUse::Model).expect("바로 위에서 계산했다")
     }
 
     /// 현재 상태를 렌더할 장면을 만들어 넘긴다.
     pub fn with_frame<R>(&mut self, draw: impl FnOnce(&Frame) -> R) -> R {
         match self.mode {
             Mode::Plan => {
-                if self.doc().entities().len() <= MAX_PLAN_FILL_ENTITIES {
-                    self.solid();
+                let fills = self.doc().entities().len() <= MAX_PLAN_FILL_ENTITIES;
+                if fills {
+                    self.compute_solid(SolidUse::PlanFill);
                 }
                 let overlay = self.overlay();
                 let doc = self.editor.doc();
@@ -517,7 +581,10 @@ impl Session {
                     camera: doc.camera,
                     selection: self.editor.selection(),
                     overlay: &overlay,
-                    profile: self.solid.as_ref().and_then(|s| s.result.as_ref().ok()),
+                    profile: self
+                        .computed_solid(SolidUse::PlanFill)
+                        .filter(|_| fills)
+                        .and_then(|s| s.result.as_ref().ok()),
                     show_grid: true,
                     density: self.density,
                 }))
@@ -526,7 +593,7 @@ impl Session {
                 self.ensure_camera_3d();
                 let camera = self.camera_3d;
                 let (density, grid_step_mm) = (self.density, self.doc().grid_step_mm());
-                let solid = self.solid();
+                let solid = self.model();
                 match (&solid.result, camera) {
                     (Ok(mesh), Some(camera)) => draw(&Frame::Solid(Scene3D {
                         mesh,
@@ -584,7 +651,7 @@ impl Session {
             self.buzz("tool");
         }
         if self.mode == Mode::Solid {
-            self.solid().result.as_ref().map(|_| ()).map_err(Clone::clone)?;
+            self.model().result.as_ref().map(|_| ()).map_err(Clone::clone)?;
         }
         if tool.needs_selection() && self.editor.selection().is_empty() {
             return Err(ApiError::new(ErrorCode::NotFound, "먼저 형상을 선택하세요"));
@@ -613,7 +680,7 @@ impl Session {
         self.tool = if mode == Mode::Solid { Tool::Orbit } else { self.plan_tool };
         finished?;
         if mode == Mode::Solid {
-            self.solid().result.as_ref().map(|_| ()).map_err(Clone::clone)?;
+            self.model().result.as_ref().map(|_| ()).map_err(Clone::clone)?;
         }
         Ok(())
     }
@@ -751,7 +818,8 @@ impl Session {
         self.reset_command();
         self.pdf = PdfCapture::default();
         self.camera_3d = None;
-        self.solid = None;
+        self.whole_solid = None;
+        self.selected_solid = None;
         self.last_height_ns = None;
         self.fitted = keep_camera;
         if !keep_camera && self.viewport.min_element() > 0.0 {
@@ -785,7 +853,7 @@ impl Session {
         Ok(bytes)
     }
     pub fn export_stl(&mut self) -> ApiResult<Vec<u8>> {
-        let bytes = self.solid().result.as_ref().map(stl::to_binary).map_err(Clone::clone)?;
+        let bytes = self.model().result.as_ref().map(stl::to_binary).map_err(Clone::clone)?;
         self.warnings = vec!["STL에는 단위 정보가 없습니다. 좌표는 mm입니다".into()];
         Ok(bytes)
     }
@@ -1378,24 +1446,26 @@ impl Session {
                 self.buzz("confirm");
             }
             Tool::Fillet | Tool::Chamfer => {
-                let chamfer = self.tool == Tool::Chamfer;
                 let id = self.pick(p)?;
                 let Some(&(first, pick_first)) = self.picks.first() else {
-                    // 거리를 고쳐 다시 시도하는 동안 첫 선택을 유지하므로 쓸 수 없는 형상은 여기서 막는다.
-                    if chamfer && !self.doc().entity(id).is_some_and(|e| matches!(e.geometry, Geometry::Line { .. })) {
-                        return Err(ApiError::new(ErrorCode::InvalidDimension, "모따기할 직선을 선택하세요"));
+                    // 수치를 고쳐 다시 시도하는 동안 첫 선택을 유지하므로 쓸 수 없는 변은 여기서 막는다.
+                    if self.straight_edge(id, p).is_none() {
+                        let message = if self.tool == Tool::Chamfer {
+                            "모따기할 직선이나 폴리선 변을 선택하세요"
+                        } else {
+                            "모깎기할 직선이나 폴리선 변을 선택하세요"
+                        };
+                        return Err(ApiError::new(ErrorCode::InvalidDimension, message));
                     }
                     self.picks.push((id, p));
                     return Ok(());
                 };
                 let size = self.length.unwrap_or(DEFAULT_CORNER_MM);
-                let command = if chamfer {
+                self.editor.execute(if self.tool == Tool::Chamfer {
                     Command::Chamfer { first, pick_first, second: id, pick_second: p, distance: size }
                 } else {
-                    self.picks.clear();
                     Command::Fillet { first, pick_first, second: id, pick_second: p, radius: size }
-                };
-                self.editor.execute(command)?;
+                })?;
                 self.picks.clear();
                 self.buzz("confirm");
             }
@@ -1440,6 +1510,28 @@ impl Session {
 
     fn nearest_seg(&self, id: EntityId, p: Vec2) -> Option<Seg> {
         self.doc().entity(id)?.geometry.segments().into_iter().min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))
+    }
+
+    /// 모깎기와 모따기가 받을 수 있는 변. 가장 가까운 변이 곡선이면 옆의 직선으로 대신하지 않는다.
+    fn straight_edge(&self, id: EntityId, p: Vec2) -> Option<Seg> {
+        let g = &self.doc().entity(id)?.geometry;
+        let outline = matches!(g, Geometry::Line { .. } | Geometry::Polyline { .. } | Geometry::Rectangle { .. });
+        self.nearest_seg(id, p).filter(|s| outline && matches!(s, Seg::Line { .. }))
+    }
+
+    /// 지금 조준한 변으로 확정하면 생길 모서리. 확정할 수 없으면 `None`이며 오류를 알리지 않는다.
+    fn corner_preview(&self, p: Vec2) -> Option<edit::CornerPreview> {
+        let preview = match self.tool {
+            Tool::Chamfer => edit::preview_chamfer,
+            Tool::Fillet => edit::preview_fillet,
+            _ => return None,
+        };
+        let &(first, pick_first) = self.picks.first()?;
+        let id = self.hover.or_else(|| self.pick(p).ok())?;
+        let second = self.doc().entity(id)?;
+        let size = self.length.unwrap_or(DEFAULT_CORNER_MM);
+        let second = (id != first).then_some(&second.geometry);
+        preview(&self.doc().entity(first)?.geometry, pick_first, second, p, size).ok()
     }
 
     fn angle_between(&self, first: EntityId, pa: Vec2, second: EntityId, pb: Vec2) -> ApiResult<DimensionKind> {
@@ -1515,6 +1607,8 @@ impl Session {
                     if v < 0.0 {
                         return Err(ApiError::field(field, "모따기 거리는 0 이상이어야 합니다"));
                     }
+                } else if v <= 0.0 && self.tool == Tool::Fillet {
+                    return Err(ApiError::field(field, "반지름은 0보다 커야 합니다"));
                 } else if v <= 0.0 {
                     return Err(ApiError::field(field, "길이는 양수여야 합니다"));
                 }
@@ -1684,30 +1778,29 @@ impl Session {
             preview.extend(edit::offset(&e.geometry, distance, aim.point).ok());
         }
         let (mut extension, mut markers) = (vec![], vec![]);
-        if let (Some(id), Some(aim)) = (self.hover, aim) {
-            match (self.tool, self.picks.first()) {
-                (Tool::Extend, _) => {
-                    if let Ok(e) = edit::extend(self.doc(), id, aim.point) {
-                        markers.push(e.added.end());
-                        extension.push(Geometry::from_seg(&e.added));
-                    }
-                }
-                (Tool::Chamfer, Some(&(first, pick))) if first != id => {
-                    let distance = self.length.unwrap_or(DEFAULT_CORNER_MM);
-                    if let (Some(a), Some(b)) = (self.doc().entity(first), self.doc().entity(id))
-                        && let Ok(c) = edit::chamfer(&a.geometry, pick, &b.geometry, aim.point, distance)
-                    {
-                        markers.extend(c.cuts);
-                        preview.extend([c.first, c.second]);
-                        preview.extend(c.link);
-                    }
-                }
-                _ => {}
-            }
+        if let (Tool::Extend, Some(id), Some(aim)) = (self.tool, self.hover, aim)
+            && let Ok(e) = edit::extend(self.doc(), id, aim.point)
+        {
+            markers.push(e.added.end());
+            extension.push(Geometry::from_seg(&e.added));
         }
+        let corner = aim.and_then(|a| self.corner_preview(a.point));
+        let preview_on_original = corner.is_some();
+        if let Some(c) = corner {
+            markers = c.points;
+            preview.extend(c.link);
+        }
+        // 후보가 없거나 확정할 수 없어도 첫 선택은 계속 보인다.
+        let picked =
+            self.picks.first().filter(|_| matches!(self.tool, Tool::Fillet | Tool::Chamfer)).and_then(|&(id, p)| {
+                let edge = self.straight_edge(id, p)?;
+                Some((edge, edge.point_at(edge.closest_param(p))))
+            });
         let constrained = aim.and_then(|a| a.snap).is_some_and(|s| matches!(s.kind, SnapKind::Ortho | SnapKind::Polar));
         Overlay {
             preview,
+            preview_on_original,
+            picked,
             ghost: ghost.into_iter().flatten().collect(),
             extension,
             markers,
@@ -1775,7 +1868,9 @@ impl Session {
             }
             (Some((a, b)), _) => json!({"field": "length", "value": format!("{:.2}", a.distance(b))}),
             (None, Some(v)) => json!({"field": "length", "value": v.to_string()}),
-            _ if self.tool == Tool::Chamfer => json!({"field": "length", "value": DEFAULT_CORNER_MM.to_string()}),
+            _ if matches!(self.tool, Tool::Fillet | Tool::Chamfer) => {
+                json!({"field": "length", "value": DEFAULT_CORNER_MM.to_string()})
+            }
             _ => Value::Null,
         };
         let history = self.editor.history();

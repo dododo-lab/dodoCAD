@@ -1,5 +1,6 @@
 package com.dodocad.app.viewmodel
 
+import android.annotation.SuppressLint
 import android.app.Application
 import android.content.ContentResolver
 import android.content.Context
@@ -11,7 +12,6 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -133,8 +133,16 @@ data class CadUiState(
     val confirmingDraft: Boolean = false,
     val arrayOpen: Boolean = false,
     val arrayError: CadError? = null,
+    /** '자세히'로 연 경고 목록. 비어 있으면 닫힌 상태다. */
+    val details: List<String> = emptyList(),
     val failed: Boolean = false,
 ) {
+    val detailsOpen: Boolean get() = details.isNotEmpty()
+
+    /** 도면을 가리는 대화상자가 하나라도 열려 있는지. 열린 동안에는 키와 뒤로 가기를 도면에 전달하지 않는다. */
+    val modalOpen: Boolean
+        get() = settingsOpen || confirmingDiscard || confirmingDraft || arrayOpen || hud.textPrompt != null || detailsOpen
+
     /** 적용하지 않은 치수가 있는지. 있는 동안에는 속성 패널을 떠나기 전에 확인을 받는다. */
     val draftDirty: Boolean get() = propertyDraft?.dirty == true
 
@@ -144,7 +152,7 @@ data class CadUiState(
     val docked: Boolean get() = layout == WindowLayout.ExpandedTablet
 
     val canGoBack: Boolean
-        get() = (panel != CadPanel.None && !docked) || hud.solid || hud.pending ||
+        get() = draftDirty || (panel != CadPanel.None && !docked) || hud.solid || hud.pending ||
             hud.tool != CadTool.Select || hud.selection.isNotEmpty()
 
     /** 키패드에 보일 값. 도크는 고치기 전까지 도면을 따르고, 오버레이는 연 순간의 값을 유지한다. */
@@ -255,6 +263,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         CadUiState(
             settings = settingsStore.load(),
             settingsOpen = saved[KEY_SETTINGS_OPEN] ?: false,
+            details = saved.get<ArrayList<String>>(KEY_DETAILS).orEmpty(),
             failed = bridge == null,
         ),
     )
@@ -281,6 +290,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     private val replacements = ReplacementQueue<Replacement>()
 
     /** 복구가 끝나 도면을 바꾸거나 자동 저장해도 되는지. */
+    @Volatile
     private var ready = false
     private var busyJobs = 0
 
@@ -310,9 +320,17 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     /** 시스템 저장창의 결과를 기다리는 PDF 출력. */
     private var pdfRequest: PdfExportRequest? = null
 
-    @Volatile
-    private var autosavedRevision = ""
     private val autosave = AtomicFile(File(application.filesDir, "autosave.dodo.json"))
+    private val autosaveWriter = bridge?.let { native ->
+        AutosaveWriter(
+            export = native::exportDocument,
+            revision = { CadJson.hud(native.hudJson())?.docRevision },
+            state = { mutableState.value },
+            blocked = { !ready || autosaveBlocked },
+            write = ::writeAutosave,
+            remember = ::rememberAutosave,
+        )
+    }
 
     init {
         viewModelScope.launch {
@@ -477,7 +495,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
     private fun submitKeypad() {
         val native = bridge ?: return
         if (submittingKeypad) return
-        val values = mutableState.value.run { keypad.submission(anyLength = hud.tool == CadTool.Chamfer) }
+        val values = mutableState.value.run { keypad.submission(anyLength = hud.tool == CadTool.Chamfer || hud.tool == CadTool.Fillet) }
         if (values == null) {
             mutableState.update { it.copy(keypadInvalid = true) }
             return
@@ -698,6 +716,16 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         action()
     }
 
+    // ── 경고 상세 ──────────────────────────────────────────────
+
+    /** 화면을 다시 만들어도 목록과 단축키 차단이 함께 남도록 상태로 둔다. */
+    fun showDetails(lines: List<String>) {
+        saved[KEY_DETAILS] = ArrayList(lines)
+        mutableState.update { it.copy(details = lines) }
+    }
+
+    fun closeDetails() = showDetails(emptyList())
+
     // ── 설정 ────────────────────────────────────────────────────
 
     fun openSettings() = showSettings(true)
@@ -730,7 +758,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
 
     private fun useSettings(next: AppSettings) {
         // 다시 켜면 바뀐 것이 없어도 다음 정지 때 현재 도면을 남긴다.
-        if (next.autosaveEnabled && !mutableState.value.settings.autosaveEnabled) autosavedRevision = ""
+        if (next.autosaveEnabled && !mutableState.value.settings.autosaveEnabled) autosaveWriter?.forget()
         mutableState.update { it.copy(settings = next) }
     }
 
@@ -1084,31 +1112,28 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
 
     /** 백그라운드로 갈 때 도면을 남겨 프로세스가 종료돼도 잃지 않게 한다. */
     fun autosave() {
-        val native = bridge ?: return
-        val s = mutableState.value
-        if (!ready || autosaveBlocked || !s.settings.autosaveEnabled || s.hud.docRevision == autosavedRevision) return
+        val writer = autosaveWriter ?: return
         viewModelScope.launch(commands) {
-            val data = native.exportDocument() ?: return@launch
-            if (!mutableState.value.settings.autosaveEnabled) return@launch
-            try {
-                val stream = autosave.startWrite()
-                try {
-                    stream.write(data)
-                    autosave.finishWrite(stream)
-                } catch (e: IOException) {
-                    autosave.failWrite(stream)
-                    throw e
-                }
-                preferences.edit {
-                    putString(KEY_TITLE, s.title)
-                    putBoolean(KEY_DIRTY, s.dirty)
-                }
-                autosavedRevision = s.hud.docRevision
-            } catch (_: IOException) {
-                // 다음 정지 시점에 다시 시도한다.
-            }
+            // 방금 끝난 열기·저장이 화면 스레드에서 제목과 저장 기준을 마저 반영하게 한다.
+            withContext(Dispatchers.Main) {}
+            writer.save()
         }
     }
+
+    private fun writeAutosave(data: ByteArray) {
+        val stream = autosave.startWrite()
+        try {
+            stream.write(data)
+            autosave.finishWrite(stream)
+        } catch (e: IOException) {
+            autosave.failWrite(stream)
+            throw e
+        }
+    }
+
+    @SuppressLint("UseKtx") // KTX의 edit은 저장 결과를 돌려주지 않는다.
+    private fun rememberAutosave(title: String, dirty: Boolean): Boolean =
+        preferences.edit().putString(KEY_TITLE, title).putBoolean(KEY_DIRTY, dirty).commit()
 
     /**
      * 복구 사본이 있으면 저장된 값 그대로 열고, 없으면 설정한 기본값으로 샘플을 시작한다.
@@ -1165,6 +1190,7 @@ class CadViewModel(application: Application, private val saved: SavedStateHandle
         val LAUNCH_GATE = LaunchGate()
 
         const val KEY_SETTINGS_OPEN = "settingsOpen"
+        const val KEY_DETAILS = "details"
         const val KEY_TITLE = "title"
         const val KEY_DIRTY = "dirty"
         const val UNSAVED = "unsaved"

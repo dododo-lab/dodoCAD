@@ -14,6 +14,7 @@ import com.dodocad.app.bridge.PdfRegion
 import com.dodocad.app.bridge.SelectionBounds
 import com.dodocad.app.bridge.SnapKind
 import com.dodocad.app.ui.components.guide
+import com.dodocad.app.ui.components.guideValue
 import com.dodocad.app.ui.components.zoomText
 import com.dodocad.app.viewmodel.ToolTab
 import org.json.JSONObject
@@ -275,6 +276,23 @@ class CadJsonTest {
         assertEquals(R.string.guide_extend, guide("extend", false))
         assertEquals(R.string.guide_chamfer_first, guide("chamfer", false))
         assertEquals(R.string.guide_chamfer_second, guide("chamfer", true))
+        assertEquals(R.string.guide_fillet_first, guide("fillet", false))
+        assertEquals(R.string.guide_fillet_second, guide("fillet", true))
+    }
+
+    /** 둘째 단계의 안내에는 실제로 적용할 값을 불필요한 0 없이 넣는다. */
+    @Test
+    fun cornerGuidesShowTheAppliedSize() {
+        fun value(tool: String, size: String?, pending: Boolean = true): String? {
+            val dimension = size?.let { """{"field":"length","value":"$it"}""" }
+            return hud(tool, """"selection":[],"dimension":$dimension,"pending":$pending""").guideValue
+        }
+        for (tool in listOf("fillet", "chamfer")) {
+            val shown = mapOf(null to "5", "5" to "5", "5.00" to "5", "2.50" to "2.5", "20" to "20", "0" to "0", "0.0000001" to "0.0000001", "x" to "5")
+            for ((size, text) in shown) assertEquals(text, value(tool, size))
+            assertNull(value(tool, "5", pending = false))
+        }
+        for (tool in listOf("extend", "offset", "scale")) assertNull(tool, value(tool, "5"))
     }
 
     @Test

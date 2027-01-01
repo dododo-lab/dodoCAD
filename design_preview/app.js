@@ -67,7 +67,7 @@ const tabs={Draw:['선택','선','폴리선','원','호','사각형','문자'],E
 const palette=['#DCEAFA','#71CEFF','#F1B971','#50E4CF','#ACBBD0','#C19AFF','#EB96CF','#FFF28C'];
 let layers=['외곽','볼트 홀','중심선','치수'].map((name,id)=>({id,name,color:palette[id],show:true,lock:false}));
 let items=layers.map(l=>({layer:l.id,m:[1,0,0,1,0,0]})),active=0,nextId=4;
-let allSelected=false,chamferFirst=false,distanceMm=5,previousLength='70';
+let allSelected=false,firstEdge=null,distanceMm=5,radiusMm=5,previousLength='70';
 const chosen=i=>allSelected?layer(i).show&&!layer(i).lock:selected===i;
 const selection=()=>items.map((_,i)=>i).filter(chosen);
 let stepMm=10,base=null,ghost=null,drag=null;
@@ -113,11 +113,14 @@ function setHeight(value){
 }
 function fit(){zoom=1;dx=dy=0;yaw=.55;pitch=.82;point=snap=null;paint()}
 function choose(t,k=tabs[t][0]){
- chamferFirst=false;
- if(tool==='모따기'&&k!=='모따기')values[0]=previousLength;
- if(k==='모따기'){if(tool!=='모따기')previousLength=values[0];field=0;values[0]=String(distanceMm)}
-
- if(allSelected||['연장','모따기'].includes(k)){allSelected=false;selected=-1}
+ firstEdge=null;
+ if(isCorner()||isCorner(k))point=snap=null;
+ if(isCorner()&&!isCorner(k))values[0]=previousLength;
+ if(isCorner(k)){
+  if(!isCorner())previousLength=values[0];
+  field=0;fresh=true;values[0]=String(k==='모따기'?distanceMm:radiusMm)
+ }
+ if(allSelected||isCorner(k)||k==='연장'){allSelected=false;selected=-1}
  if(!expanded||t==='3D'&&inspector==='속성')inspector='';
  const returning=is3()&&t!=='3D'&&camera2D;
  if(is3()!==(t==='3D')){
@@ -127,6 +130,7 @@ function choose(t,k=tabs[t][0]){
  }
  base=ghost=drag=null;tab=t;tool=k;popup='';if(t!=='Edit'&&!returning)selected=-1;
  if(k==='맞춤')fit(); ui();
+ if(isCorner())canvas.focus({preventScroll:true});
 }
 function ui(){
  const top=$('top');top.replaceChildren();
@@ -152,12 +156,16 @@ function ui(){
  $('tabs').replaceChildren();$('tools').replaceChildren();
  for(const [t,label] of Object.entries({Draw:'그리기',Edit:'편집',Measure:'측정','3D':'3D'}))button($('tabs'),label,()=>choose(t),tab===t,label,t);
  for(const k of tabs[tab])button($('tools'),k,()=>choose(tab,k),tool===k,k);
+ $('tools').querySelector('[aria-label="모따기"]')?.setAttribute('aria-keyshortcuts','K');
+ $('view').classList.toggle('cornerMode',isCorner());
+ $('cornerKeys').textContent=isCorner()?'방향키로 외곽 변 이동, Enter로 선택, Esc로 취소':'';
  const current=$('tools').querySelector('.active');
  if(expanded&&current){const list=$('tools');list.scrollTop=current.offsetTop-list.offsetTop-(list.clientHeight-current.offsetHeight)/2}
  else if(current)$('tools').scrollLeft=current.offsetLeft-current.parentNode.offsetLeft-($('tools').clientWidth-current.offsetWidth)/2;
  $('coords').hidden=is3();$('height').hidden=!is3();
  $('help').textContent=is3()?'드래그로 오빗 회전 · 휠로 확대 · 슬라이더로 높이 조절':'드래그로 이동 · 휠로 확대 · 좌표를 눌러 치수 입력';
- if(instructions())$('help').textContent=tool==='배율'?'기준점 지정 후 좌표를 눌러 배율 입력 · 다른 위치에서 드래그해 조절':'캔버스에서 '+instructions()+' · Esc로 취소';
+ if(!isCorner()&&instructions())$('help').textContent=tool==='배율'?'기준점 지정 후 좌표를 눌러 배율 입력 · 다른 위치에서 드래그해 조절':'캔버스에서 '+instructions()+' · Esc로 취소';
+ if(isCorner())$('help').textContent='브래킷 외곽의 이웃한 두 변 · 방향키로 이동 · Enter로 선택 · 좌표를 눌러 수치 입력 · Esc로 취소';
  if(areaMode)$('help').textContent='두 손가락 또는 마우스 오른쪽 버튼으로 이동 · 핀치나 휠로 확대 · Esc로 취소';
  sheet();paint()
 }
@@ -172,7 +180,7 @@ function panel(p){
 }
 const snapshot=()=>JSON.stringify({layers,items,active});
 function save(){past.push(snapshot());future.length=0}
-function resetEdit(){allSelected=chamferFirst=false;base=ghost=drag=null;point=snap=null;selected=-1}
+function resetEdit(){allSelected=false;firstEdge=null;base=ghost=drag=null;point=snap=null;selected=-1}
 function historyStep(a,b){
  if(!a.length)return;
  b.push(snapshot());
@@ -289,11 +297,11 @@ function renderSheet(p,popup){
  button(p,'초기화',fit,false,'화면 맞춤','맞춤');
  for(const [a,b,name] of [[past,future,'undo'],[future,past,'redo']])button(p,name,()=>historyStep(a,b),false,name).disabled=!a.length}
  if(popup==='입력'){
- if(is3())row('돌출 높이 (mm)');else{const d=row('');for(let i=0;i<4;i++)button(d,fields[i],()=>{field=i;fresh=true;sheet()},field===i,fields[i],'');
+ if(is3())row('돌출 높이 (mm)');else if(isCorner())row(tool==='모따기'?'거리 (mm)':'반지름 (mm)');else{const d=row('');for(let i=0;i<4;i++)button(d,fields[i],()=>{field=i;fresh=true;sheet()},field===i,fields[i],'');
  }
  const v=row('');v.className='value';v.firstChild.textContent=(is3()?heightDraft:values[field])||'—';
  const keys=row('');keys.id='keys';keys.replaceChildren();
- for(const key of '7 8 9 ⌫ 4 5 6 Tab 1 2 3 − 0 . , Enter'.split(' '))button(keys,key,()=>input(key),false,key).disabled=is3()&&['Tab','−',','].includes(key);
+ for(const key of '7 8 9 ⌫ 4 5 6 Tab 1 2 3 − 0 . , Enter'.split(' '))button(keys,key,()=>input(key),false,key).disabled=(is3()||isCorner())&&['Tab','−',','].includes(key);
  }
 }
 function input(k){
@@ -313,9 +321,16 @@ function input(k){
  let v=values[field];
  if(k==='Tab'){field=(field+1)%4;fresh=true;}
  else if(k==='Enter'){
+ if(isCorner()&&(!v||!Number.isFinite(+v)||+v<0||(tool==='모깎기'&&+v===0))){
+  notifyPdf(!v||!Number.isFinite(+v)?'숫자를 입력하세요':tool==='모깎기'?'반지름은 0보다 커야 합니다':'모따기 거리는 0 이상이어야 합니다');
+  fresh=true;return
+ }
  const parts=v.replace(/^@/,'').split(',');
  if(parts.length!==(field<2?1:2)||parts.some(x=>!x||!Number.isFinite(+x))||(!field&&(tool==='모따기'?+v<0:+v<=0))){document.querySelector('.value span').textContent='입력값 확인';return}
- if(tool==='모따기'&&!field)distanceMm=+v;
+ if(isCorner()){
+  if(tool==='모따기')distanceMm=+v;else radiusMm=+v;
+  $('notice').hidden=true;panel('');canvas.focus();return
+ }
  panel('');return
  }else{
  if(fresh&&k!=='⌫')v=field===3?'@':'';
@@ -323,10 +338,14 @@ function input(k){
  if(k==='⌫')v=v.slice(0,-1);
  else if(v.length<19)v+=k==='−'?'-':k;
  values[field]=field===3&&!v?'@':v}
- if(instructions())$('help').textContent=tool==='배율'?'기준점 지정 후 좌표를 눌러 배율 입력 · 다른 위치에서 드래그해 조절':'캔버스에서 '+instructions()+' · Esc로 취소';
+ if(!isCorner()&&instructions())$('help').textContent=tool==='배율'?'기준점 지정 후 좌표를 눌러 배율 입력 · 다른 위치에서 드래그해 조절':'캔버스에서 '+instructions()+' · Esc로 취소';
  sheet();paint()
 }
 document.onkeydown=e=>{
+ const modal=document.querySelector('dialog[open]');
+ if(e.key==='Escape'&&e.repeat){e.preventDefault();return}
+ // 대화상자의 기본 Esc, 입력 편집, 배열 탭 이동만 허용한다.
+ if(modal&&!e.target.matches('#arrayDialog nav button'))return;
  if(!launch.hidden){if(e.key==="Escape")finishLaunch();return}
  if(e.target.matches('.inspector button:not(:last-child),#arrayDialog nav button')&&['ArrowRight','ArrowLeft'].includes(e.key)){
   e.preventDefault();
@@ -335,7 +354,7 @@ document.onkeydown=e=>{
   buttons[(buttons.indexOf(e.target)+(e.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length].focus();
   return
  }
- if(document.querySelector('dialog[open]')||e.isComposing||e.target.matches('input,textarea,select'))return;
+ if(modal||e.isComposing||e.target.matches('input,textarea,select'))return;
  if(areaMode){if(e.key==='Escape')finishArea(false);return}
  if(!is3()&&!popup&&!e.altKey&&!e.shiftKey){
   const key=e.key.toLowerCase(),cmd=e.ctrlKey||e.metaKey;
@@ -343,6 +362,17 @@ document.onkeydown=e=>{
   if(!cmd&&['e','k'].includes(key)){if(!e.repeat)choose('Edit',key==='e'?'연장':'모따기');return}
  }
  if(e.ctrlKey&&e.key===','&&!e.altKey&&!e.shiftKey){e.preventDefault();if(!e.repeat)openPrefs();return}
+ if(isCorner()&&!popup&&(inspector!=='입력'||(expanded&&e.target===canvas))){
+  if(e.key==='Escape'&&firstEdge!==null){e.preventDefault();firstEdge=point=null;paint();return}
+  if(e.target===canvas&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Enter',' '].includes(e.key)){
+   e.preventDefault();
+   if(e.key.startsWith('Arrow'))stepEdge(['ArrowLeft','ArrowUp'].includes(e.key)?-1:1);
+   else if(!e.repeat)pickEdge();
+   return
+  }
+ }
+ if(isCorner()&&e.key==='Tab')return;
+ if(isCorner()&&e.key==='Escape'&&expanded&&!popup&&inspector!=='입력'){choose('Draw','선택');return}
  if(e.key==='Escape'){if(popup||inspector)panel('');else choose('Draw','선택')}
  else if(!popup&&inspector==='입력'&&!e.target.closest('.inspector')&&/^(Backspace|Tab|Enter|[0-9.,-])$/.test(e.key)){e.preventDefault();input(e.key==='Backspace'?'⌫':e.key)}
 };
@@ -435,9 +465,87 @@ function scaleForm(){
  })
 }
 function commandInput(){if(tool==='배율'&&base)scaleForm();else panel('입력')}
+function isCorner(k=tool){return k==='모따기'||k==='모깎기'}
+// 화면상 실제 외곽에서 가장 가까운 변을 찾는다. 짧은 사선은 끝점 스냅으로 덮지 않는다.
+function outlinePoints(){
+ const m=matrix(0);
+ return corners.map(p=>screen(...mapPoint(m,...p)))
+}
+function edgeAt(v){
+ if(!point||!layer(0).show||layer(0).lock)return null;
+ let best=24,index=null;
+ v.forEach(([x,y],i)=>{
+  const [u,w]=v[(i+1)%v.length],a=u-x,b=w-y;
+  const t=Math.max(0,Math.min(1,((point[0]-x)*a+(point[1]-y)*b)/(a*a+b*b)));
+  const d=Math.hypot(point[0]-x-t*a,point[1]-y-t*b);
+  if(d<best){best=d;index=i}
+ });
+ return index
+}
+function stepEdge(dir){
+ const v=outlinePoints(),n=v.length,i=((edgeAt(v)??firstEdge??-dir)+dir+n)%n;
+ point=v[i].map((x,j)=>(x+v[(i+1)%n][j])/2);
+ $('selectionStatus').textContent='외곽 '+(i+1)+'번 변'+(firstEdge===null?'':cornerShape(v,i).error||', 적용 가능');
+ paint()
+}
+function cornerShape(v,i){
+ const n=v.length,j=(firstEdge+1)%n===i?i:firstEdge;
+ if(i===null||!((firstEdge+1)%n===i||(i+1)%n===firstEdge))return {error:'이웃한 두 직선 변을 선택하세요'};
+ const p=v[j],a=v[(j+n-1)%n],b=v[(j+1)%n];
+ const len=q=>Math.hypot(q[0]-p[0],q[1]-p[1]);
+ const unit=q=>q.map((x,k)=>(x-p[k])/len(q)),u=unit(a),w=unit(b);
+ const half=Math.acos(u[0]*w[0]+u[1]*w[1])/2;
+ if(!(half>1e-6&&half<Math.PI/2-1e-6))return {error:'평행한 변은 연결할 수 없습니다'};
+ const r=tool==='모깎기'?radiusMm*s:0,t=r?r/Math.tan(half):distanceMm*s;
+ if(t+1e-7*s>=Math.min(len(a),len(b)))return {error:r?'반지름을 줄이세요':'선 길이보다 짧은 거리를 입력하세요'};
+ const cut=d=>p.map((x,k)=>x+t*d[k]);
+ return {p,start:cut(u),end:cut(w),r,t}
+}
+function pickEdge(){
+ const v=outlinePoints(),i=edgeAt(v);
+ if(i===null){paint();notifyPdf('잠기지 않은 브래킷 외곽 변을 선택하세요');return}
+ $('notice').hidden=true;
+ if(firstEdge===null)firstEdge=i;
+ else{
+  const {error}=cornerShape(v,i);
+  if(error){paint();notifyPdf(error);return}
+  firstEdge=point=null;
+  notifyPdf(tool+' 미리보기 완료 · 원본 유지')
+ }
+ paint()
+}
+function drawCorner(){
+ const v=outlinePoints(),i=edgeAt(v),mint='#50e4cf',sky='#71ceff';
+ const edge=(j,col)=>line(v[j],v[(j+1)%v.length],col,3);
+ if(firstEdge===null){if(i!==null)edge(i,sky);return}
+ edge(firstEdge,mint);
+ const [mx,my]=v[firstEdge].map((x,k)=>(x+v[(firstEdge+1)%v.length][k])/2);
+ c.fillStyle=mint;c.fillRect(mx-4,my-4,8,8);
+ const {p,start,end,r,t,error}=cornerShape(v,i);
+ if(error)return;
+ const trace=([x,y],scale)=>{
+  const project=q=>[x+(q[0]-p[0])*scale,y+(q[1]-p[1])*scale];
+  const a=project(start),b=project(end);
+  c.beginPath();c.moveTo(...a);
+  if(r)c.arcTo(x,y,...b,r*scale);else c.lineTo(...b);
+  c.strokeStyle='#09151f';c.lineWidth=6;c.stroke();
+  c.strokeStyle=mint;c.lineWidth=3;c.stroke();
+  for(const q of [a,b]){c.fillStyle=sky;c.fillRect(q[0]-3,q[1]-3,6,6)}
+ };
+ trace(p,1);
+ if(t>0&&H>310&&W>280){
+  // 확대창은 후보 반대편에 두고 실제 절단점 사이의 선 또는 원호만 강조한다.
+  const x=p[0]<W/2?W*.64:W*.36,y=H/2;
+  c.save();c.beginPath();c.arc(x,y,48,0,tau);c.fillStyle='#0f1c28';c.fill();
+  c.strokeStyle='#42637a';c.lineWidth=1;c.stroke();
+  for(const q of [start,end])line([x,y],q.map((z,k)=>[x,y][k]+(z-p[k])*42/t),'#91aabe',1.5,[4,3]);
+  trace([x,y],32/t);c.restore()
+ }
+}
 function instructions(){
  if(tool==='연장')return '연장할 선·호·열린 폴리선 끝쪽을 탭하세요';
- if(tool==='모따기')return (chamferFirst?'두 번째':'첫 번째')+' 선을 선택하세요 · '+distanceMm+' mm';
+ if(isCorner())return firstEdge===null?tool+'할 첫 직선이나 폴리선 변을 선택하세요':
+  '이웃한 변이나 둘째 직선을 선택하세요 ('+(tool==='모따기'?'거리: '+distanceMm:'반지름: '+radiusMm)+' mm)';
  if(tool==='문자')return '삽입 위치 지정';
  if(!editing())return '';
  if(selected<0)return '객체 선택';
@@ -491,6 +599,7 @@ function drawing(){
   }
   c.fillStyle='#50e4cf';c.fillRect(a[0]-4,a[1]-4,8,8)
  }
+ if(isCorner()){drawCorner();return}
  if(point){
  if(tool==='연장'){
   const [x,y]=point,dir=x<W/2?1:-1;
@@ -583,6 +692,7 @@ function aim(x,y,pen=false){
  const rawY=y;
  y+=pen?0:y<56?48:-48;
  point=[x,y];snap=null;let best=15;
+ if(isCorner()){point=[x,rawY];paint();return}
  const candidates=snaps.map(p=>{const [x,y]=mapPoint(matrix(p.i),p.x,p.y);return {...p,x,y}});
  if(enabled.has('Grid'))candidates.push({x:Math.round((x-ox)/s/stepMm)*stepMm,y:Math.round((oy-y)/s/stepMm)*stepMm,type:'Grid'});
  for(const p of candidates){
@@ -656,11 +766,8 @@ canvas.onpointerup=e=>{
  }
  if(!pointers.delete(e.pointerId)||navigating||is3()||pointers.size||!point)return;
  const p=world(point);
- if(tool==='모따기'||tool==='연장'){
-  if(tool==='모따기')chamferFirst=!chamferFirst;
-  if(!chamferFirst)notifyPdf(tool+' 동작 미리보기 · 원본 유지');
-  paint();return
- }
+ if(isCorner()){point=pos(e);pickEdge();return}
+ if(tool==='연장'){notifyPdf('연장 동작 미리보기 · 원본 유지');return}
  if(tool==='문자'){writeText(p);return}
  if(editing()){
   if(selected<0){selected=hit(p);ui();return}
@@ -745,6 +852,8 @@ function sizePrefs(){settings.classList.toggle('phone',frame.clientWidth<600);
 new ResizeObserver(sizePrefs).observe(frame);
 function openPrefs(){
  if(settings.open)return;
+ const opener=document.activeElement;
+ settings.onclose=()=>{(opener.isConnected&&opener!==document.body?opener:$('top').querySelector('button')).focus({preventScroll:true})};
  draft=structuredClone(prefs);
  popup='';sheet();
  sizePrefs();
@@ -831,7 +940,7 @@ function showSection(index){
   const guide=line('p','');guide.setAttribute('role','status');
   open.onclick=()=>guide.textContent='웹 시안 · Android에서 앱 정보 → 기본으로 열기를 확인하세요. 파일을 열 때 dodoCAD → 항상 항목이 보이면 선택하세요.';break}
  case 4:
-  line('p','dodoCAD V8 시안');
+  line('p','dodoCAD V9 시안');
   line('p','열기 · DWG (R12~R2018+), DXF, dodoCAD JSON');
   line('p','저장 · dodoCAD JSON　내보내기 · DXF, PDF, STL');
   line('button','설정 초기화').onclick=()=>{
@@ -846,7 +955,7 @@ $('resetPrefs').onclose=()=>{
  }
 };
 $('cancelPrefs').onclick=$('closePrefs').onclick=()=>settings.close();
-settings.onclose=()=>$('top').querySelector('button').focus({preventScroll:true});
+
 $('savePrefs').onclick=()=>{
  prefs=draft;penOnly=prefs.penOnly;
  const saved=persistPrefs();
@@ -1016,7 +1125,7 @@ pdfFile.onclose=()=>{
 
 // 브래킷의 네 묶음과 사용자가 배치한 문자를 선택 단위로 사용한다.
 function selectAll(){
- resetEdit();if(tool==='모따기')values[0]=previousLength;tab='Draw';tool='선택';
+ resetEdit();if(isCorner())values[0]=previousLength;tab='Draw';tool='선택';
  const ids=items.map((_,i)=>i).filter(i=>layer(i).show&&!layer(i).lock);
  allSelected=ids.length>1;selected=ids.length===1?ids[0]:-1;
  inspector=lastPanel='속성';ui()

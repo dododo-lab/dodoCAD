@@ -1,6 +1,8 @@
 package com.dodocad.app.ui.components
 
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import com.dodocad.app.R
 import com.dodocad.app.bridge.CadTool
 import com.dodocad.app.bridge.DimensionField
@@ -179,9 +181,28 @@ val HudState.guide: Int?
         }
 
         CadTool.Extend -> R.string.guide_extend
+        CadTool.Fillet -> if (pending) R.string.guide_fillet_second else R.string.guide_fillet_first
         CadTool.Chamfer -> if (pending) R.string.guide_chamfer_second else R.string.guide_chamfer_first
         else -> null
     }
+
+/** 안내에 넣을 값. 모깎기와 모따기의 둘째 단계에서만 적용할 반지름이나 거리(mm)이고, 나머지는 `null`이다. */
+val HudState.guideValue: String?
+    get() {
+        if (!pending || (tool != CadTool.Fillet && tool != CadTool.Chamfer)) return null
+        val value = dimensionValue?.takeIf { it.toFiniteOrNull() != null } ?: return DEFAULT_CORNER_MM
+        // 실제로 적용할 값이므로 반올림하지 않는다.
+        return if ('.' in value) value.trimEnd('0').trimEnd('.') else value
+    }
+
+/** 네이티브가 모깎기와 모따기에 쓰는 기본값. */
+private const val DEFAULT_CORNER_MM = "5"
+
+/** 화면과 화면 읽기가 함께 쓰는 안내 문장. */
+@Composable
+fun HudState.guideText(): String? = guide?.let { id ->
+    guideValue?.let { stringResource(id, it) } ?: stringResource(id)
+}
 
 /** 5.0처럼 소수가 없는 값은 정수로 줄여 적는다. */
 fun Double.short(): String = if (this % 1.0 == 0.0 && this in -1e9..1e9) toLong().toString() else toString()

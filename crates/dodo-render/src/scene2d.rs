@@ -50,11 +50,15 @@ pub struct Loupe {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Overlay {
     pub preview: Vec<Geometry>,
+    /// `preview`가 원본에 겹치는 모서리 편집 결과인지. 굵게 그리고 어두운 외곽선으로 원본과 구분한다.
+    pub preview_on_original: bool,
+    /// 모서리 편집에서 먼저 고른 변과 그 위의 선택점.
+    pub picked: Option<(Seg, Vec2)>,
     /// 배율·대칭의 변환 결과. 원본 위에 반투명하게 겹친다.
     pub ghost: Vec<Geometry>,
     /// 연장으로 새로 생길 부분. 민트 점선으로 그린다.
     pub extension: Vec<Geometry>,
-    /// 연장이 닿을 교점과 모따기의 절단점.
+    /// 연장이 닿을 교점, 모따기의 절단점, 모깎기의 접점.
     pub markers: Vec<Vec2>,
     /// 배율 기준점 또는 대칭축의 첫 점.
     pub base_point: Option<Vec2>,
@@ -400,8 +404,18 @@ impl Builder<'_> {
         if let Some(c) = &o.pdf_capture {
             self.pdf_capture(c);
         }
+        let width = if o.preview_on_original { 3.0 } else { 1.5 };
         let preview =
-            Style { color: linear(color::PRIMARY, 1.0), width: 1.5, selected: false, line_type: LineType::Continuous };
+            Style { color: linear(color::PRIMARY, 1.0), width, selected: false, line_type: LineType::Continuous };
+        if let Some((edge, _)) = o.picked {
+            self.path(&[edge], false, Style { width: 2.0, ..preview });
+        }
+        if o.preview_on_original {
+            let outline = Style { color: linear(color::BACKGROUND, 1.0), width: width + 3.0, ..preview };
+            for g in o.preview.iter().filter(|g| g.validate().is_ok()) {
+                self.entity(g, outline);
+            }
+        }
         let ghost = Style { color: linear(color::PRIMARY, GHOST_ALPHA), ..preview };
         for (g, style) in o.preview.iter().map(|g| (g, preview)).chain(o.ghost.iter().map(|g| (g, ghost))) {
             if g.validate().is_ok() {
@@ -412,9 +426,10 @@ impl Builder<'_> {
         for g in o.extension.iter().filter(|g| g.validate().is_ok()) {
             self.entity(g, extension);
         }
-        for p in &o.markers {
+        let picked = o.picked.iter().map(|(_, p)| (p, color::PRIMARY));
+        for (p, hex) in picked.chain(o.markers.iter().map(|p| (p, color::EDIT_POINT))) {
             let (p, half) = (self.px(*p), Vec2::splat(self.dp(4.0)));
-            self.list.fill_rect(p - half, p + half, linear(color::EDIT_POINT, 1.0));
+            self.list.fill_rect(p - half, p + half, linear(hex, 1.0));
         }
         if let Some((a, b)) = o.axis {
             let st = Style {
@@ -752,6 +767,28 @@ mod tests {
             assert_eq!(color, linear(color::EDIT_POINT, 1.0));
             assert!((f64::from(max[0] - min[0]) - 8.0 * density).abs() < 1e-4);
         }
+    }
+
+    /// 먼저 고른 변은 민트 표식, 결과는 어두운 외곽선 위의 3dp 실선과 시안 표식이다.
+    #[test]
+    fn corner_preview_stands_out_from_the_original() {
+        let camera = Camera2D { center: Vec2::ZERO, px_per_mm: 1.0 };
+        let picked = Some((Seg::line(v(0.0, 0.0), v(40.0, 0.0)), v(30.0, 0.0)));
+        let waiting = Overlay { picked, ..Default::default() };
+        let l = list(&Editor::default(), camera, &waiting, 1.0, &mut FontAtlas::new());
+        assert_eq!((l.segments.len(), rects(&l).len()), (1, 1));
+        assert_eq!(rects(&l)[0].2, linear(color::PRIMARY, 1.0));
+        let overlay = Overlay {
+            preview: vec![Geometry::Line { a: v(10.0, 0.0), b: v(0.0, 10.0) }],
+            preview_on_original: true,
+            markers: vec![v(10.0, 0.0), v(0.0, 10.0)],
+            ..waiting
+        };
+        let l = list(&Editor::default(), camera, &overlay, 1.0, &mut FontAtlas::new());
+        assert_eq!(l.segments.len(), 3, "고른 변, 외곽선, 결과");
+        let colors: Vec<_> = rects(&l).iter().map(|r| r.2).collect();
+        let edit = linear(color::EDIT_POINT, 1.0);
+        assert_eq!(colors, [linear(color::PRIMARY, 1.0), edit, edit]);
     }
 
     #[test]

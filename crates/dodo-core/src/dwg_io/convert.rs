@@ -674,7 +674,7 @@ impl<'a> Importer<'a> {
             return Ok(());
         }
         let (rows, columns) = (usize::from(i.row_count.max(1)), usize::from(i.column_count.max(1)));
-        let cells = rows.checked_mul(columns).unwrap_or(usize::MAX);
+        let cells = rows.saturating_mul(columns);
         if self.work.saturating_add(cells.saturating_mul(block.entity_handles.len() + 1)) > MAX_WORK {
             return Err(error("블록을 펼친 결과가 너무 커서 열 수 없습니다."));
         }

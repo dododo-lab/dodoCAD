@@ -46,6 +46,12 @@ data class AppSettings(
             SnapKind.Endpoint, SnapKind.Midpoint, SnapKind.Center, SnapKind.Intersection, SnapKind.Perpendicular,
             SnapKind.Quadrant,
         )
+
+        /** 저장한 이름의 스냅. 모르는 이름이 섞여 있으면 `null`이고, 함께 켤 수 없는 극좌표는 직교에 밀린다. */
+        fun snapsOf(ids: Collection<*>): Set<SnapKind>? {
+            val kinds = ids.map { id -> (id as? String)?.let(SnapKind::of) ?: return null }.toSet()
+            return if (SnapKind.Ortho in kinds) kinds - SnapKind.Polar else kinds
+        }
     }
 }
 
@@ -61,7 +67,8 @@ class AppSettingsStore(private val preferences: SharedPreferences) {
         fun flag(key: String, fallback: Boolean): Boolean = stored[key] as? Boolean ?: fallback
         return AppSettings(
             gridStepMm = choice(KEY_GRID_STEP, AppSettings.GRID_STEPS_MM, default.gridStepMm),
-            snaps = snaps(stored[KEY_SNAPS]) ?: default.snaps,
+            // 저장한 빈 집합은 '모두 끔'이다.
+            snaps = (stored[KEY_SNAPS] as? Set<*>)?.let(AppSettings::snapsOf) ?: default.snaps,
             textHeightMm = choice(KEY_TEXT_HEIGHT, AppSettings.TEXT_HEIGHTS_MM, default.textHeightMm),
             extrusionHeightMm =
                 choice(KEY_EXTRUSION_HEIGHT, AppSettings.EXTRUSION_HEIGHTS_MM, default.extrusionHeightMm),
@@ -79,13 +86,6 @@ class AppSettingsStore(private val preferences: SharedPreferences) {
             pdfColorMode =
                 PdfColorMode.entries.firstOrNull { it.id == stored[KEY_PDF_COLOR_MODE] } ?: default.pdfColorMode,
         )
-    }
-
-    /** 저장한 빈 집합은 '모두 끔'이고, 값이 없거나 모르는 이름이 있으면 `null`이다. */
-    private fun snaps(value: Any?): Set<SnapKind>? {
-        val ids = value as? Set<*> ?: return null
-        val kinds = ids.map { id -> (id as? String)?.let(SnapKind::of) ?: return null }.toSet()
-        return if (SnapKind.Ortho in kinds) kinds - SnapKind.Polar else kinds
     }
 
     /** 모든 항목을 한 번에 쓰고 디스크까지 성공했는지 돌려준다. UI 스레드에서 부르지 않는다. */

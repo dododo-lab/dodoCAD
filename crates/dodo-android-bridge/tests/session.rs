@@ -1508,9 +1508,13 @@ fn chamfer_tool_keeps_first_pick_on_failure() {
     ui.tap(30.0, 0.0).unwrap();
     ui.tool("chamfer");
     assert_eq!(ui.s.hud()["pending"], false, "다시 고르면 진행 중인 선택을 취소한다");
-    for tool in ["fillet", "offset", "line"] {
+    for (tool, reason) in [
+        ("fillet", "반지름은 0보다 커야 합니다"),
+        ("offset", "길이는 양수여야 합니다"),
+        ("line", "길이는 양수여야 합니다"),
+    ] {
         ui.tool(tool);
-        assert_eq!(ui.submit("length", "0").unwrap_err().message, "길이는 양수여야 합니다", "{tool}");
+        assert_eq!(ui.submit("length", "0").unwrap_err().message, reason, "{tool}");
     }
     // 거리를 정하지 않으면 5mm다.
     ui.tool("chamfer");
@@ -1818,4 +1822,121 @@ fn summary_merges_selection_and_follows_edits() {
     // 다른 문서를 열면 이력 위치가 같아도 이전 요약을 쓰지 않는다.
     ui.s.import_document(&json_io::save(&sample::bracket()).unwrap()).unwrap();
     assert!(summary(&ui).is_null());
+}
+
+/// 모깎기와 모따기는 같은 순서로 동작한다. 실패해도 첫 변과 수치를 잃지 않고 미리보기는 결과와 같다.
+#[test]
+fn corner_tools_preview_retry_and_commit() {
+    let (a, b) = (segment((0.0, 0.0), (40.0, 0.0)), segment((0.0, 0.0), (0.0, 20.0)));
+    let rect = Geometry::rect_from_corners(Vec2::ZERO, Vec2::new(40.0, 20.0));
+    for tool in ["chamfer", "fillet"] {
+        for shapes in [vec![a.clone(), b.clone()], vec![rect.clone()]] {
+            let mut ui = doc_with(shapes.clone());
+            ui.tool(tool);
+            assert_eq!(ui.s.hud()["dimension"], json!({"field": "length", "value": "5"}), "{tool} 기본값");
+            assert!(ui.tap(100.0, 100.0).is_err());
+            assert!(ui.s.hud()["pending"] == false && edit_overlay(&mut ui).picked.is_none());
+            ui.tap(30.0, 0.0).unwrap();
+            let o = edit_overlay(&mut ui);
+            let (edge, at) = o.picked.expect("손을 떼도 첫 선택이 보인다");
+            assert!(edge.length() == 40.0 && at.distance(Vec2::new(30.0, 0.0)) < 1e-6);
+            assert!(o.preview.is_empty() && o.markers.is_empty());
+
+            // 둘째 입력이 빗나가거나 너무 커도 첫 선택과 수치를 지킨다.
+            ui.submit("length", "25").unwrap();
+            let haptic = ui.s.hud()["haptic"].clone();
+            let error = ui.s.hud()["lastError"].clone();
+            let (revision, hover) = (ui.s.hud()["docRevision"].clone(), ui.px(0.0, 12.0));
+            ui.send("hover", -1, &[pointer(1, "mouse", hover)]).unwrap();
+            let o = edit_overlay(&mut ui);
+            assert!(o.picked.is_some() && o.preview.is_empty() && o.markers.is_empty(), "과한 수치");
+            assert_eq!((&ui.s.hud()["haptic"], &ui.s.hud()["lastError"]), (&haptic, &error), "호버는 알리지 않는다");
+            let reason = if tool == "chamfer" {
+                "선 길이보다 짧은 거리를 입력하세요"
+            } else {
+                "반지름을 줄이세요"
+            };
+            assert_eq!(ui.tap(0.0, 12.0).unwrap_err().message, reason);
+            assert!(ui.tap(100.0, 100.0).is_err());
+            assert!(ui.tap(20.0, 0.0).is_err(), "같은 변");
+            assert!(ui.submit("length", "-3").is_err());
+            let hud = ui.s.hud();
+            assert_eq!((&hud["pending"], &hud["dimension"]["value"]), (&json!(true), &json!("25")));
+
+            // 같은 후보를 가리킨 채 수치를 고치면 바로 다시 그린다.
+            ui.send("hover", -1, &[pointer(1, "mouse", hover)]).unwrap();
+            assert!(edit_overlay(&mut ui).preview.is_empty());
+            ui.submit("length", "4").unwrap();
+            let o = edit_overlay(&mut ui);
+            let link = o.preview.clone();
+            assert!(link.len() == 1 && o.markers.len() == 2 && o.preview_on_original && o.extension.is_empty());
+            for (x, y) in [(4.0, 0.0), (0.0, 4.0)] {
+                assert!(o.markers.iter().any(|m| m.distance(Vec2::new(x, y)) < 1e-9), "{tool} {:?}", o.markers);
+            }
+            // 벗어나면 그 프레임에서 지운다.
+            for action in ["hover", "cancel"] {
+                let away = ui.px(100.0, 100.0);
+                ui.send(action, -1, &[pointer(1, "mouse", away)]).unwrap();
+                let o = edit_overlay(&mut ui);
+                assert!(o.picked.is_some() && o.preview.is_empty() && o.markers.is_empty());
+            }
+            assert_eq!(ui.s.hud()["docRevision"], revision, "확정 전에는 문서가 그대로다");
+
+            ui.tap(0.0, 12.0).unwrap();
+            let hud = ui.s.hud();
+            assert_eq!((&hud["pending"], &hud["haptic"]["kind"]), (&json!(false), &json!("confirm")));
+            // 외곽선은 마지막 변과 첫 변이 만나는 모서리라 새 변이 맨 앞이다.
+            let made = ui.last().segments()[0];
+            let link = link[0].segments()[0];
+            for t in [0.0, 0.5, 1.0] {
+                assert!(link.distance(made.point_at(t)) < 1e-9 && made.distance(link.point_at(t)) < 1e-9, "{tool} {t}");
+            }
+            let o = edit_overlay(&mut ui);
+            assert!(o.picked.is_none() && o.preview.is_empty());
+            ui.s.undo().unwrap();
+            let restored: Vec<_> = ui.s.doc().entities().map(|e| e.geometry.clone()).collect();
+            assert_eq!(restored, shapes, "한 번에 원래 종류와 형상으로 돌아간다");
+        }
+    }
+}
+
+/// 쓸 수 없는 변은 첫 선택으로 받지 않는다.
+#[test]
+fn corner_tools_refuse_curves_and_locked_edges() {
+    for tool in ["chamfer", "fillet"] {
+        let mut ui = doc_with(every_kind());
+        ui.tool(tool);
+        // 원, 호, 닫힌 폴리선의 곡선 변, 문자, 치수.
+        for (x, y) in [(5.0, 0.0), (-40.0, 10.0), (10.0, -40.0), (0.0, 80.0), (18.5, 33.0)] {
+            assert!(ui.tap(x, y).is_err(), "{tool} ({x}, {y})");
+            assert_eq!(ui.s.hud()["pending"], false, "{tool} ({x}, {y})");
+        }
+        ui.tap(10.0, -50.0).unwrap();
+        assert_eq!(ui.s.hud()["pending"], true, "같은 폴리선의 직선 변은 받는다");
+        // 도구를 바꾸면 표식까지 지운다.
+        ui.tool("line");
+        assert!(edit_overlay(&mut ui).picked.is_none() && ui.s.hud()["pending"] == false);
+        let active = ui.s.doc().active_layer().unwrap() as i64;
+        ui.s.toggle_layer(active, "locked", true).unwrap();
+        ui.tool(tool);
+        assert!(ui.tap(80.0, 20.0).is_err());
+        assert_eq!(ui.s.hud()["pending"], false);
+    }
+}
+
+/// 거리 0은 교점 표식 하나만 보이고, 이미 만난 모서리는 이력을 남기지 않는다.
+#[test]
+fn zero_chamfer_shows_one_point() {
+    let mut ui = doc_with(vec![Geometry::rect_from_corners(Vec2::ZERO, Vec2::new(40.0, 20.0))]);
+    ui.tool("chamfer");
+    ui.submit("length", "0").unwrap();
+    ui.tap(30.0, 0.0).unwrap();
+    let hover = [pointer(1, "mouse", ui.px(0.0, 12.0))];
+    ui.send("hover", -1, &hover).unwrap();
+    let o = edit_overlay(&mut ui);
+    assert!(o.preview.is_empty());
+    assert_eq!(o.markers, [Vec2::ZERO]);
+    let revision = ui.s.hud()["docRevision"].clone();
+    ui.tap(0.0, 12.0).unwrap();
+    assert_eq!((&ui.s.hud()["docRevision"], ui.s.hud()["pending"].as_bool()), (&revision, Some(false)));
 }

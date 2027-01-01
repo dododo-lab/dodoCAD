@@ -4,8 +4,10 @@ import com.dodocad.app.bridge.CadError
 import com.dodocad.app.bridge.CadResponse
 import com.dodocad.app.viewmodel.AutosaveOutcome
 import com.dodocad.app.viewmodel.AutosaveRecovery
+import com.dodocad.app.viewmodel.MAX_DRAWING_BYTES
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -84,5 +86,88 @@ class AutosaveRecoveryTest {
         val backup = File(folder.root, "autosave.dodo.json.bak")
         assertTrue(file.renameTo(backup))
         assertEquals(AutosaveOutcome.Protected, recover(AutosaveRecovery(file, { throw IOException() }), null))
+    }
+
+    private val backup: File by lazy { File(folder.root, "autosave.dodo.json.bak") }
+    private val partial: File by lazy { File(folder.root, "autosave.dodo.json.new") }
+
+    /** 디스크를 차지하지 않는 희소 파일. */
+    private fun File.sparse(size: Long) = RandomAccessFile(this, "rw").use { it.setLength(size) }
+
+    private fun names() = folder.root.list()!!.toSet()
+
+    /** 너무 큰 사본은 어느 쪽이든 메모리에 올리기 전에 보호한다. */
+    @Test
+    fun oversizedCopiesAreNeverRead() {
+        val limit = MAX_DRAWING_BYTES.toLong()
+        val untouched = AutosaveRecovery(
+            file,
+            read = { throw AssertionError("읽지 않는다") },
+            move = { _, _ -> throw AssertionError("옮기지 않는다") },
+        )
+        fun refused() = assertEquals(
+            AutosaveOutcome.Protected,
+            untouched.recover { throw AssertionError("열지 않는다") },
+        )
+        file.sparse(limit + 1)
+        refused()
+        file.writeText("도면")
+        backup.sparse(limit + 1)
+        refused()
+        assertTrue(file.delete())
+        refused()
+        assertEquals(limit + 1, backup.length())
+        backup.sparse(limit)
+        assertEquals("정확히 한도면 읽는다", AutosaveOutcome.Restored, recover(AutosaveRecovery(file, { ByteArray(1) }), null))
+    }
+
+    @Test
+    fun unknownSizeIsProtected() {
+        for (failure in listOf(IOException(), SecurityException())) {
+            val recovery = AutosaveRecovery(file, { throw AssertionError("읽지 않는다") }, size = { throw failure })
+            assertEquals(AutosaveOutcome.Protected, recover(recovery, null))
+        }
+    }
+
+    /** 백업만 남았거나 셋이 함께 있어도 모두 옮겨 다음 실행에서 되살아나지 않는다. */
+    @Test
+    fun everyLeftoverIsQuarantined() {
+        for (sources in listOf(listOf(backup), listOf(file, backup, partial), listOf(backup, partial))) {
+            sources.forEach { it.writeText(it.name) }
+            val recovery = AutosaveRecovery(file, { byteArrayOf(1) }, suffix = { "가" })
+            assertEquals(AutosaveOutcome.Quarantined, recover(recovery, "DXF_IO"))
+            assertEquals(sources.map { "${it.name}.corrupt-가" }.toSet(), names())
+            for (kept in folder.root.listFiles()!!) assertEquals(kept.name.removeSuffix(".corrupt-가"), kept.readText())
+            val restarted = AutosaveRecovery(file, { throw AssertionError("남은 것이 없다") })
+            assertEquals(AutosaveOutcome.Missing, recover(restarted, null))
+            // 이어진 정상 저장은 그대로 복구된다.
+            file.writeText("새 도면")
+            assertEquals(AutosaveOutcome.Restored, recover(AutosaveRecovery(file, file::readBytes), null))
+            folder.root.listFiles()!!.forEach { assertTrue(it.delete()) }
+        }
+    }
+
+    /** 읽는 동안 백업이 원본 자리로 돌아간 경우. */
+    @Test
+    fun backupRestoredWhileReadingIsQuarantined() {
+        backup.writeText("손상")
+        val read = {
+            assertTrue(backup.renameTo(file))
+            file.readBytes()
+        }
+        assertEquals(AutosaveOutcome.Quarantined, recover(AutosaveRecovery(file, read, suffix = { "가" }), "DXF_IO"))
+        assertEquals(setOf("autosave.dodo.json.corrupt-가"), names())
+    }
+
+    /** 일부만 옮겼으면 저장을 막고, 옮긴 사본과 남은 파일을 모두 지킨다. */
+    @Test
+    fun partialQuarantineIsProtected() {
+        file.writeText("원본")
+        backup.writeText("백업")
+        val taken = File(folder.root, "autosave.dodo.json.bak.corrupt-가").apply { writeText("옛것") }
+        val recovery = AutosaveRecovery(file, { byteArrayOf(1) }, suffix = { "가" })
+        assertEquals(AutosaveOutcome.Protected, recover(recovery, "DXF_IO"))
+        assertEquals("옛것" to "백업", taken.readText() to backup.readText())
+        assertEquals("원본", File(folder.root, "autosave.dodo.json.corrupt-가").readText())
     }
 }

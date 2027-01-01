@@ -85,13 +85,8 @@ fun PrecisionHud(hud: HudState, decimals: Int, onInput: () -> Unit, modifier: Mo
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
-            hud.guide?.let {
-                Text(
-                    stringResource(it),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.primary,
-                    maxLines = 2,
-                )
+            hud.guideText()?.let {
+                Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary)
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -180,7 +175,7 @@ private fun HudAnnouncement(hud: HudState) {
         selected -> stringResource(R.string.hud_deselected)
         else -> null
     }
-    val text = listOfNotNull(hud.guide?.let { stringResource(it) }, selection).joinToString(", ")
+    val text = listOfNotNull(hud.guideText(), selection).joinToString(", ")
     if (text.isEmpty()) return
     Box(
         Modifier.size(1.dp).semantics {

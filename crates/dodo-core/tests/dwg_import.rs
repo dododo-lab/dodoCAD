@@ -73,7 +73,7 @@ fn has(warnings: &[String], text: &str) -> bool {
     warnings.iter().any(|w| w.contains(text))
 }
 
-fn layer_of<'a>(doc: &'a Document, g: impl Fn(&Geometry) -> bool) -> &'a dodo_core::Layer {
+fn layer_of(doc: &Document, g: impl Fn(&Geometry) -> bool) -> &dodo_core::Layer {
     let e = doc.entities().find(|e| g(&e.geometry)).expect("형상이 있다");
     doc.layer(e.layer).unwrap()
 }

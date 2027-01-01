@@ -5,7 +5,7 @@ use crate::gpu::{Gpu, RenderError};
 use crate::scene2d::{self, Loupe, Scene2D};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use dodo_core::{Camera2D, Camera3D, Mesh, Vec2};
-use glam::{DVec3, Mat4, Vec3};
+use glam::{DVec3, Mat4};
 use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy)]
@@ -816,23 +816,37 @@ fn grid_uniform(scene: &Scene2D, viewport: Vec2) -> GridUniform {
     }
 }
 
+/// GPU 버퍼에 그대로 올리는 24바이트 묶음. 큰 좌표의 정밀도를 지키도록 중심을 뺀 뒤에 `f32`로 바꾼다.
+type Vec3Pair = [[f32; 3]; 2];
+
+fn local(p: DVec3, center: DVec3) -> [f32; 3] {
+    (p - center).as_vec3().to_array()
+}
+
+/// 정점마다 위치와 법선.
+fn mesh_vertices(mesh: &Mesh, center: DVec3) -> Vec<Vec3Pair> {
+    mesh.positions.iter().zip(&mesh.normals).map(|(&p, n)| [local(p, center), n.to_array()]).collect()
+}
+
+/// 모서리마다 양 끝점.
+fn mesh_edges(mesh: &Mesh, center: DVec3) -> Vec<Vec3Pair> {
+    mesh.edges.iter().map(|e| e.map(|p| local(p, center))).collect()
+}
+
 fn upload_mesh(gpu: &Gpu, mesh: &Mesh, revision: u64) -> Option<MeshBuffers> {
     let (lo, hi) = mesh.bounds()?;
     let center = (lo + hi) * 0.5;
-    let local = |p: DVec3| (p - center).as_vec3();
-    let vertices: Vec<[Vec3; 2]> = mesh.positions.iter().zip(&mesh.normals).map(|(&p, &n)| [local(p), n]).collect();
-    let edges: Vec<[Vec3; 2]> = mesh.edges.iter().map(|e| e.map(local)).collect();
-    let raw = |v: &[[Vec3; 2]]| -> Vec<f32> { v.iter().flatten().flat_map(|v| v.to_array()).collect() };
+    let (vertices, edges) = (mesh_vertices(mesh, center), mesh_edges(mesh, center));
     let buffer = |label, contents: &[u8], usage| {
         gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
     };
     Some(MeshBuffers {
         revision,
         center,
-        vertices: buffer("mesh vertices", cast_slice(&raw(&vertices)), wgpu::BufferUsages::VERTEX),
+        vertices: buffer("mesh vertices", cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
         indices: buffer("mesh indices", cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
         index_count: mesh.indices.len() as u32,
-        edges: buffer("mesh edges", cast_slice(&raw(&edges)), wgpu::BufferUsages::VERTEX),
+        edges: buffer("mesh edges", cast_slice(&edges), wgpu::BufferUsages::VERTEX),
         edge_count: edges.len() as u32,
     })
 }
@@ -842,6 +856,36 @@ mod tests {
     use super::*;
     use crate::scene2d::Overlay;
     use dodo_core::Document;
+    use glam::Vec3;
+
+    /// 바로 올리는 바이트가 `f32`를 하나씩 평탄화하던 이전 결과와 같다.
+    #[test]
+    fn mesh_bytes_match_flattened_floats() {
+        use dodo_core::{Command, Editor, Similarity, extrude};
+        let sample = dodo_core::sample::bracket();
+        let far = Similarity::translation(Vec2::new(9e8, -7e8));
+        let moved = sample.entities().filter(|e| e.geometry.is_closed()).map(|e| e.geometry.transform(&far)).collect();
+        let mut ed = Editor::default();
+        ed.execute(Command::Draw { layer: None, geometry: moved }).unwrap();
+        for mesh in [
+            extrude::extrude_document(&sample, None).unwrap(),
+            extrude::extrude_document(ed.doc(), None).unwrap(),
+            Mesh::default(),
+        ] {
+            let (lo, hi) = mesh.bounds().unwrap_or_default();
+            let center = (lo + hi) * 0.5;
+            let old =
+                |pairs: Vec<[Vec3; 2]>| -> Vec<f32> { pairs.iter().flatten().flat_map(|v| v.to_array()).collect() };
+            let at = |p: DVec3| (p - center).as_vec3();
+            let vertices = old(mesh.positions.iter().zip(&mesh.normals).map(|(&p, &n)| [at(p), n]).collect());
+            let edges = old(mesh.edges.iter().map(|e| e.map(at)).collect());
+            let (new_vertices, new_edges) = (mesh_vertices(&mesh, center), mesh_edges(&mesh, center));
+            assert_eq!(cast_slice::<_, u8>(&new_vertices), cast_slice::<_, u8>(&vertices));
+            assert_eq!(cast_slice::<_, u8>(&new_edges), cast_slice::<_, u8>(&edges));
+            assert_eq!((new_vertices.len(), new_edges.len()), (mesh.positions.len(), mesh.edges.len()));
+        }
+        assert_eq!(size_of::<Vec3Pair>(), 24);
+    }
 
     /// 10억 mm 떨어진 곳에서도 격자 위상이 정확하고 원점 축이 반복되지 않는다.
     #[test]

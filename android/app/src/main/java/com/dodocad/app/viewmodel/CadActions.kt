@@ -227,10 +227,17 @@ data class ArrayDraft(
         private const val SAME_POINT_MM = 1e-7
         private val COUNTS = setOf(ArrayField.Rows, ArrayField.Cols, ArrayField.Count)
 
-        fun restore(saved: List<String>) = ArrayDraft(
-            polar = saved[0].toBoolean(),
-            rotateItems = saved[1].toBoolean(),
-            edits = saved.drop(2).chunked(2).associate { (field, text) -> ArrayField.valueOf(field) to text },
-        )
+        /** 읽을 수 없는 항목만 버린다. 다른 버전이 남긴 모르는 이름과 짝이 없는 꼬리도 건너뛴다. */
+        fun restore(saved: List<*>): ArrayDraft {
+            val default = ArrayDraft()
+            if (saved.size < 2) return default
+            fun flag(index: Int, fallback: Boolean) = (saved[index] as? String)?.toBooleanStrictOrNull() ?: fallback
+            val edits = saved.drop(2).chunked(2).mapNotNull { pair ->
+                val field = ArrayField.entries.firstOrNull { it.name == pair[0] }
+                val text = pair.getOrNull(1) as? String
+                if (field != null && text != null) field to text else null
+            }
+            return ArrayDraft(flag(0, default.polar), flag(1, default.rotateItems), edits.toMap())
+        }
     }
 }

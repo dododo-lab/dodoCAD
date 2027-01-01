@@ -50,11 +50,12 @@ impl Change {
     }
 }
 
+/// 이력이 가리키는 자리가 목록을 벗어나도 패닉하지 않는다.
 fn put_layer(doc: &mut Document, index: usize, layer: &Layer, present: bool) {
     doc.edit_layers(|layers| {
         if present {
-            layers.insert(index, layer.clone());
-        } else {
+            layers.insert(index.min(layers.len()), layer.clone());
+        } else if index < layers.len() {
             layers.remove(index);
         }
     });
@@ -136,5 +137,42 @@ impl History {
     /// 현재 문서 상태를 가리키는 식별자. 이력을 되돌려 같은 상태가 되면 같은 값이 된다.
     pub fn position(&self) -> u64 {
         self.undo.back().map_or(self.base_serial, |t| t.serial)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample;
+
+    /// 목록을 벗어난 번호는 끝에 더하거나 무시하고, 정상 번호는 원래 순서로 되돌린다.
+    #[test]
+    fn layer_changes_never_index_out_of_bounds() {
+        let layer = sample::bracket().layers()[0].clone();
+        for start in [0, 3] {
+            for index in [start, start + 1, usize::MAX] {
+                let mut doc = sample::bracket();
+                doc.edit_layers(|l| l.truncate(start));
+                let before = doc.layers().to_vec();
+                let added = Change::AddLayer { index, layer: layer.clone() };
+                let removed = Change::RemoveLayer { index, layer: layer.clone() };
+                added.apply(&mut doc, false);
+                removed.apply(&mut doc, true);
+                assert_eq!(doc.layers(), before, "지울 것이 없으면 그대로다");
+                added.apply(&mut doc, true);
+                removed.apply(&mut doc, false);
+                assert_eq!(doc.layers().len(), start + 2);
+                assert_eq!(doc.layers()[..start], before);
+            }
+        }
+        let mut doc = sample::bracket();
+        let before = doc.layers().to_vec();
+        for index in [0, 4, before.len() - 1] {
+            let removed = Change::RemoveLayer { index, layer: before[index].clone() };
+            removed.apply(&mut doc, true);
+            assert_eq!(doc.layers().len(), before.len() - 1);
+            removed.apply(&mut doc, false);
+            assert_eq!(doc.layers(), before);
+        }
     }
 }

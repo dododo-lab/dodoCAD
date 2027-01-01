@@ -310,6 +310,12 @@ class NativeBridgeTest {
             assertTrue(kept.name, kept.name.startsWith("autosave.dodo.json.corrupt-"))
             assertArrayEquals(broken, kept.readBytes())
             assertEquals("다시 실행하면 새로 시작한다", AutosaveOutcome.Missing, recover())
+            // 중단된 저장의 백업만 남은 손상도 되살아나지 않는다.
+            File(directory, "autosave.dodo.json.bak").writeBytes(broken)
+            File(directory, "autosave.dodo.json.new").writeBytes(broken)
+            assertEquals(AutosaveOutcome.Quarantined, recover())
+            assertTrue(directory.list()!!.all { ".corrupt-" in it })
+            assertEquals(AutosaveOutcome.Missing, recover())
             assertArrayEquals("실패해도 열려 있던 도면은 그대로다", document, bridge.exportDocument())
         } finally {
             bridge.close()

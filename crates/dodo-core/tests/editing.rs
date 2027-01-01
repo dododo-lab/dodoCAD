@@ -711,3 +711,171 @@ fn history_expires_after_two_hundred_steps() {
     assert!(ed.doc().same_content(&states[1]) && ed.doc().index_is_consistent());
     assert_eq!(ed.history().position(), 1);
 }
+
+fn corner_cmd(tool: &str, id: u64, a: (f64, f64), b: (f64, f64), size: f64) -> Command {
+    let (pick_first, pick_second) = (v(a.0, a.1), v(b.0, b.1));
+    match tool {
+        "chamfer" => Command::Chamfer { first: id, pick_first, second: id, pick_second, distance: size },
+        _ => Command::Fillet { first: id, pick_first, second: id, pick_second, radius: size },
+    }
+}
+fn assert_points(g: &Geometry, expected: &[(f64, f64)]) {
+    let Geometry::Polyline { vertices, closed: true } = g else { panic!("닫힌 폴리선이 아님: {g:?}") };
+    assert_eq!(vertices.len(), expected.len(), "{g:?}");
+    for (p, &(x, y)) in vertices.iter().zip(expected) {
+        assert!(p.point.distance(v(x, y)) < 1e-9 && p.bulge == 0.0, "{g:?}");
+    }
+}
+
+#[test]
+fn chamfers_rectangle_corner_in_place() {
+    let mut ed = Editor::default();
+    ed.execute(Command::SetActiveLayer { layer: layers::CENTER }).unwrap();
+    let id = draw(&mut ed, Geometry::rect_from_corners(v(0.0, 0.0), v(40.0, 20.0)));
+    ed.execute(Command::SetEntityConstruction { ids: vec![id], construction: true }).unwrap();
+    let (bottom, right, left) = ((30.0, 0.0), (40.0, 12.0), (0.0, 12.0));
+    // 선택 순서와 관계없이 같은 결과다.
+    for (a, b) in [(bottom, right), (right, bottom)] {
+        assert_eq!(one_step(&mut ed, corner_cmd("chamfer", id, a, b, 5.0)), [id]);
+        assert_points(&geo(&ed, id), &[(0.0, 0.0), (35.0, 0.0), (40.0, 5.0), (40.0, 20.0), (0.0, 20.0)]);
+        let e = ed.doc().entity(id).unwrap();
+        assert_eq!((e.layer, e.construction, ed.doc().entities().len()), (layers::CENTER, true, 1));
+        ed.undo();
+        assert!(matches!(geo(&ed, id), Geometry::Rectangle { .. }), "되돌리면 객체 종류도 돌아온다");
+    }
+    // 마지막 변에서 첫 변으로 이어지는 모서리.
+    for (a, b) in [(left, bottom), (bottom, left)] {
+        one_step(&mut ed, corner_cmd("chamfer", id, a, b, 5.0));
+        assert_points(&geo(&ed, id), &[(0.0, 5.0), (5.0, 0.0), (40.0, 0.0), (40.0, 20.0), (0.0, 20.0)]);
+        ed.undo();
+    }
+    // 0은 검사만 하고 아무것도 바꾸지 않는다.
+    let (before, position) = (geo(&ed, id), ed.history().position());
+    assert!(ed.execute(corner_cmd("chamfer", id, bottom, right, 0.0)).unwrap().is_empty());
+    assert_eq!((geo(&ed, id), ed.history().position()), (before, position));
+
+    let adjacent = "이웃한 두 직선 변을 선택하세요";
+    for (size, reason) in [
+        (20.0, "선 길이보다 짧은 거리를 입력하세요"),
+        (25.0, "선 길이보다 짧은 거리를 입력하세요"),
+        (-1.0, "모따기 거리는 0 이상이어야 합니다"),
+        (f64::NAN, "모따기 거리는 0 이상이어야 합니다"),
+        (f64::INFINITY, "모따기 거리는 0 이상이어야 합니다"),
+    ] {
+        assert_eq!(rejected(&mut ed, corner_cmd("chamfer", id, bottom, right, size)), reason);
+    }
+    for size in [0.0, 5.0] {
+        for (a, b) in [(bottom, (30.0, 20.0)), (left, right), (bottom, (10.0, 0.0)), (bottom, (f64::NAN, 0.0))] {
+            assert_eq!(rejected(&mut ed, corner_cmd("chamfer", id, a, b, size)), adjacent, "{a:?} {b:?}");
+        }
+    }
+    rejected(&mut ed, corner_cmd("chamfer", id, bottom, right, 1e-9));
+    for (size, reason) in [(0.0, "반지름은 0보다 커야 합니다"), (20.0, "반지름을 줄이세요")] {
+        assert_eq!(rejected(&mut ed, corner_cmd("fillet", id, bottom, right, size)), reason);
+    }
+    ed.execute(Command::SetActiveLayer { layer: layers::OUTLINE }).unwrap();
+    ed.execute(Command::SetLayerLocked { layer: layers::CENTER, locked: true }).unwrap();
+    rejected(&mut ed, corner_cmd("chamfer", id, bottom, right, 5.0));
+}
+
+#[test]
+fn chamfers_rotated_rectangle() {
+    let rect = Geometry::Rectangle { center: v(100.0, -50.0), width: 40.0, height: 20.0, rotation: 0.7 };
+    let segs = rect.segments();
+    for i in 0..4 {
+        let (e, f) = (segs[i], segs[(i + 1) % 4]);
+        let g = edit::chamfer_corner(&rect, f.point_at(0.5), e.point_at(0.5), 5.0).unwrap();
+        g.validate().unwrap();
+        let area = geom::path_area(&g.segments());
+        assert!((area - (800.0 - 12.5)).abs() < 1e-9, "{area}");
+        let Geometry::Polyline { vertices, closed: true } = g else { panic!() };
+        let near = vertices.iter().filter(|p| (p.point.distance(e.end()) - 5.0).abs() < 1e-9).count();
+        assert_eq!((vertices.len(), near), (5, 2));
+    }
+}
+
+/// 고르지 않은 호의 bulge·방향·열림을 그대로 두고, 곡선을 짚으면 옆의 직선으로 대신하지 않는다.
+#[test]
+fn outline_corners_keep_the_rest_of_the_path() {
+    let vertices = vec![
+        PolyVertex::new(0.0, 0.0, 0.0),
+        PolyVertex::new(30.0, 0.0, 0.0),
+        PolyVertex::new(30.0, 30.0, 0.3),
+        PolyVertex::new(0.0, 30.0, -0.7),
+    ];
+    for closed in [false, true] {
+        let g = Geometry::Polyline { vertices: vertices.clone(), closed };
+        let (bottom, right, curve) = (v(15.0, 0.0), v(30.0, 15.0), g.segments()[2].point_at(0.5));
+        let Geometry::Polyline { vertices: cut, closed: kept } = edit::chamfer_corner(&g, bottom, right, 5.0).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(kept, closed);
+        assert_eq!((cut[0], &cut[3..]), (vertices[0], &vertices[2..]), "나머지 정점은 비트까지 같다");
+        assert_eq!((cut[1], cut[2]), (PolyVertex::new(25.0, 0.0, 0.0), PolyVertex::new(30.0, 5.0, 0.0)));
+        assert!(edit::chamfer_corner(&g, right, curve, 5.0).is_err());
+        assert!(edit::chamfer_corner(&g, curve, right, 0.0).is_err());
+        assert!(edit::preview_fillet(&g, right, None, curve, 5.0).is_err());
+    }
+    // 열린 경로의 처음과 마지막 변은 점이 같아도 이웃이 아니다.
+    let open = poly(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 0.0)], false);
+    assert!(edit::chamfer_corner(&open, v(5.0, 0.0), v(4.0, 4.0), 1.0).is_err());
+    assert!(edit::chamfer_corner(&open, v(5.0, 0.0), v(10.0, 5.0), 1.0).is_ok());
+    // 일직선으로 이어진 변과 되돌아 겹친 변.
+    for bend in [(20.0, 0.0), (4.0, 0.0)] {
+        let flat = poly(&[(0.0, 0.0), (10.0, 0.0), bend], false);
+        let second = v((10.0 + bend.0) / 2.0, if bend.0 > 10.0 { 0.0 } else { 1e-3 });
+        assert!(edit::chamfer_corner(&flat, v(1.0, 0.0), second, 0.0).is_err(), "{bend:?}");
+    }
+    for g in [line((0.0, 0.0), (9.0, 0.0)), Geometry::Circle { center: v(0.0, 0.0), radius: 3.0 }] {
+        assert!(edit::chamfer_corner(&g, v(0.0, 0.0), v(9.0, 0.0), 1.0).is_err());
+    }
+}
+
+/// 미리보기의 선·호·점은 실행한 결과와 같다.
+#[test]
+fn corner_previews_match_the_edit() {
+    let (p, q) = (v(10.0, 0.0), v(0.0, 10.0));
+    let (a, b) = (line((-3.0, 0.0), (20.0, 0.0)), line((0.0, 20.0), (0.0, 4.0)));
+    let rect = Geometry::rect_from_corners(v(0.0, 0.0), v(20.0, 20.0));
+    for tool in ["chamfer", "fillet"] {
+        let preview = |first: &Geometry, second: Option<&Geometry>, size| match tool {
+            "chamfer" => edit::preview_chamfer(first, p, second, q, size),
+            _ => edit::preview_fillet(first, p, second, q, size),
+        };
+        let mut ed = Editor::default();
+        let (ia, ib) = (draw(&mut ed, a.clone()), draw(&mut ed, b.clone()));
+        let shown = preview(&a, Some(&b), 5.0).unwrap();
+        ed.execute(match corner_cmd(tool, ia, (p.x, p.y), (q.x, q.y), 5.0) {
+            Command::Chamfer { first, pick_first, pick_second, distance, .. } => {
+                Command::Chamfer { first, pick_first, second: ib, pick_second, distance }
+            }
+            Command::Fillet { first, pick_first, pick_second, radius, .. } => {
+                Command::Fillet { first, pick_first, second: ib, pick_second, radius }
+            }
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert_eq!(shown.link, Some(ed.doc().entities().last().unwrap().geometry.clone()), "{tool}");
+        assert!(shown.points[0].distance(v(5.0, 0.0)) < 1e-9 && shown.points[1].distance(v(0.0, 5.0)) < 1e-9);
+
+        let id = draw(&mut ed, rect.clone());
+        let shown = preview(&rect, None, 5.0).unwrap();
+        ed.execute(corner_cmd(tool, id, (p.x, p.y), (q.x, q.y), 5.0)).unwrap();
+        // 경로는 왼쪽 변에서 아래 변으로 진행한다.
+        let made = geo(&ed, id).segments()[0];
+        let link = shown.link.unwrap().segments()[0];
+        for t in [0.0, 0.5, 1.0] {
+            let on_link = link.point_at(link.closest_param(made.point_at(t)));
+            assert!(on_link.distance(made.point_at(t)) < 1e-9, "{tool} {t}");
+        }
+        assert!(shown.points[0].distance(made.start()) < 1e-9 && shown.points[1].distance(made.end()) < 1e-9);
+        for (second, size) in [(Some(&b), 30.0), (None, 30.0), (None, f64::NAN), (Some(&rect), 5.0), (Some(&a), 5.0)] {
+            assert!(preview(if second.is_some() { &a } else { &rect }, second, size).is_err(), "{tool} {size}");
+        }
+    }
+    for second in [Some(&b), None] {
+        let c = edit::preview_chamfer(if second.is_some() { &a } else { &rect }, p, second, q, 0.0).unwrap();
+        assert_eq!((c.link, c.points), (None, vec![v(0.0, 0.0)]), "0이면 교점 하나뿐이다");
+    }
+}

@@ -165,8 +165,6 @@ impl Session {
         let changed = self.editor.history().position() != before;
         if changed {
             self.reset_command();
-            // 보조선 여부와 레이어도 단면을 바꾸므로 다음에 볼 때 다시 계산한다.
-            self.solid = None;
             self.buzz("confirm");
         }
         Ok(changed)
@@ -219,8 +217,8 @@ impl Session {
         if summary::kind(current) != kind {
             return Err(malformed(Some("kind")));
         }
-        let geometry = match current {
-            &Geometry::Line { a, b } => {
+        let geometry = match *current {
+            Geometry::Line { a, b } => {
                 let old = b - a;
                 let length = resized(fields, "lengthMm", old.length(), "길이는 0보다 커야 합니다")?;
                 let degrees = fields.number("angleDeg")?;
@@ -232,17 +230,17 @@ impl Session {
                 };
                 Geometry::Line { a, b }
             }
-            &Geometry::Circle { center, radius } => Geometry::Circle {
+            Geometry::Circle { center, radius } => Geometry::Circle {
                 center,
                 radius: resized(fields, "radiusMm", radius, "반지름은 0보다 커야 합니다")?,
             },
-            &Geometry::Rectangle { center, width, height, rotation: r } => Geometry::Rectangle {
+            Geometry::Rectangle { center, width, height, rotation: r } => Geometry::Rectangle {
                 center,
                 width: resized(fields, "widthMm", width, "가로는 0보다 커야 합니다")?,
                 height: resized(fields, "heightMm", height, "세로는 0보다 커야 합니다")?,
                 rotation: rotation(fields, r)?,
             },
-            &Geometry::Text { position, height, rotation: r, .. } => {
+            Geometry::Text { position, height, rotation: r, .. } => {
                 let content = fields.text("content")?.replace("\r\n", "\n").replace('\r', "\n");
                 if content.trim().is_empty() {
                     return Err(ApiError::field("content", "내용을 입력하세요"));

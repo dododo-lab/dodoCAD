@@ -121,26 +121,35 @@ internal val DraftSaver = listSaver<AppSettings, Any>(
             it.pdfScope.id, it.pdfOrientation.id, it.pdfShowFrame, it.pdfColorMode.id,
         )
     },
-    restore = {
-        val default = AppSettings()
-        AppSettings(
-            gridStepMm = it[0] as Double,
-            snaps = (it[1] as String).split(',').mapNotNull(SnapKind::of).toSet(),
-            textHeightMm = it[2] as Double,
-            extrusionHeightMm = it[3] as Double,
-            coordinateDecimals = it[4] as Int,
-            haptics = it[5] as Boolean,
-            penOnly = it[6] as Boolean,
-            launchMotion = it[7] as Boolean,
-            autosaveEnabled = it[8] as Boolean,
-            pdfScope = PdfExportScope.entries.firstOrNull { v -> v.id == it.getOrNull(9) } ?: default.pdfScope,
-            pdfOrientation =
-                PdfOrientation.entries.firstOrNull { v -> v.id == it.getOrNull(10) } ?: default.pdfOrientation,
-            pdfShowFrame = it.getOrNull(11) as? Boolean ?: default.pdfShowFrame,
-            pdfColorMode = PdfColorMode.entries.firstOrNull { v -> v.id == it.getOrNull(12) } ?: default.pdfColorMode,
-        )
-    },
+    restore = { restoreSettings(it) },
 )
+
+/** 없거나 형식·범위가 잘못된 항목만 기본값으로 되돌린다. */
+private fun restoreSettings(saved: List<*>): AppSettings {
+    val default = AppSettings()
+    fun choice(index: Int, allowed: List<Double>, fallback: Double): Double =
+        (saved.getOrNull(index) as? Double)?.takeIf { it in allowed } ?: fallback
+
+    fun flag(index: Int, fallback: Boolean): Boolean = saved.getOrNull(index) as? Boolean ?: fallback
+    return AppSettings(
+        gridStepMm = choice(0, AppSettings.GRID_STEPS_MM, default.gridStepMm),
+        snaps = (saved.getOrNull(1) as? String)
+            ?.let { ids -> AppSettings.snapsOf(ids.split(',').filter(String::isNotEmpty)) }
+            ?: default.snaps,
+        textHeightMm = choice(2, AppSettings.TEXT_HEIGHTS_MM, default.textHeightMm),
+        extrusionHeightMm = choice(3, AppSettings.EXTRUSION_HEIGHTS_MM, default.extrusionHeightMm),
+        coordinateDecimals =
+            (saved.getOrNull(4) as? Int)?.takeIf { it in AppSettings.COORDINATE_DECIMALS } ?: default.coordinateDecimals,
+        haptics = flag(5, default.haptics),
+        penOnly = flag(6, default.penOnly),
+        launchMotion = flag(7, default.launchMotion),
+        autosaveEnabled = flag(8, default.autosaveEnabled),
+        pdfScope = PdfExportScope.entries.firstOrNull { it.id == saved.getOrNull(9) } ?: default.pdfScope,
+        pdfOrientation = PdfOrientation.entries.firstOrNull { it.id == saved.getOrNull(10) } ?: default.pdfOrientation,
+        pdfShowFrame = flag(11, default.pdfShowFrame),
+        pdfColorMode = PdfColorMode.entries.firstOrNull { it.id == saved.getOrNull(12) } ?: default.pdfColorMode,
+    )
+}
 
 /**
  * 앱 설정. 적용을 누르기 전까지 초안만 고친다.
@@ -199,7 +208,8 @@ fun SettingsDialog(
                 .windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .onPreviewKeyEvent {
                     val escape = it.key == Key.Escape
-                    if (escape && it.type == KeyEventType.KeyDown) onClose()
+                    // 위에 있던 확인 창을 닫은 글쇠를 계속 누르고 있어도 이 창까지 닫지 않는다.
+                    if (escape && it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) onClose()
                     escape
                 },
         ) {

@@ -2,7 +2,7 @@
 <html lang="ko">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dodoCAD V8 · 설계 스튜디오</title>
+<title>dodoCAD V9 · 설계 스튜디오</title>
 <link rel="stylesheet" href="styles.css">
 <header><strong><svg id="brand" aria-hidden="true" viewBox="28 28 52 52">
   <path class="frame" fill="none" stroke="#DCEAFA" stroke-width="5" stroke-linejoin="round" d="M39 37.5H43C49 37.5 53 41.5 53 47.5S49 57.5 43 57.5H33.5V43"/>
@@ -19,8 +19,8 @@
 <section id="top" aria-label="스튜디오 바"></section>
 <nav id="tabs" aria-label="도구 그룹"></nav><section id="tools" aria-label="도구"></section>
 <div id="view">
-<canvas aria-label="브래킷 설계 캔버스"></canvas>
-<div id="hint" role="status"></div><div id="rail"></div>
+<canvas tabindex="0" aria-describedby="hint cornerKeys" aria-label="브래킷 설계 캔버스"></canvas>
+<span class="srOnly" id="cornerKeys"></span><div id="hint" role="status"></div><div id="rail"></div>
 <button id="coords" title="치수 입력">
   <span class="axes"><span><b>X</b> <span id="hudX"></span></span><span><b>Y</b> <span id="hudY"></span> mm</span></span>
   <span class="readouts"><span id="hudFactor" hidden></span><span id="hudSnap" hidden></span><span id="hudCount" hidden></span><span id="hudScale"></span></span>
@@ -65,7 +65,7 @@
   </form>
 </dialog>
 <dialog id="settings" aria-labelledby="settingsTitle">
-  <div class="settingsHead"><h2 id="settingsTitle">앱 설정</h2><small>V8 시안</small><button id="closePrefs" aria-label="닫기">×</button></div>
+  <div class="settingsHead"><h2 id="settingsTitle">앱 설정</h2><small>V9 시안</small><button id="closePrefs" aria-label="닫기">×</button></div>
   <div class="prefsBody">
     <nav id="categories" aria-label="설정 섹션"></nav>
     <div id="options"></div>
